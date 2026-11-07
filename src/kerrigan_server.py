@@ -51,6 +51,17 @@ try:
 except ImportError:
     OLLAMA_AVAILABLE = False
 
+# Magnitude (OpenAI-compatible, localhost:10240) — primary inference backend for trained Kerrigan
+MAGNITUDE_BASE = os.environ.get("MAGNITUDE_BASE", "http://localhost:10240/v1")
+MAGNITUDE_KEY  = os.environ.get("MAGNITUDE_KEY", "magnitude")  # any non-empty string
+try:
+    from openai import OpenAI as _OpenAI
+    _magnitude_client = _OpenAI(api_key=MAGNITUDE_KEY, base_url=MAGNITUDE_BASE)
+    MAGNITUDE_AVAILABLE = True
+except ImportError:
+    _magnitude_client = None
+    MAGNITUDE_AVAILABLE = False
+
 @asynccontextmanager
 async def lifespan(app):
     _init()
@@ -67,7 +78,10 @@ _start    = time.time()
 _router   = None
 _overmind = None
 _memory   = None
-_model    = "deepseek-coder:6.7b"
+# Model name in Magnitude catalog — set to your GGUF filename (without extension) after export
+# Until trained model is ready, falls back to Ollama deepseek-coder:6.7b
+_model         = os.environ.get("KERRIGAN_MODEL", "kerrigan-fantasma-q4_k_m")
+_fallback_model = "deepseek-coder:6.7b"
 
 # ── MySQL direct connection ────────────────────────────────────────────────────
 import hashlib
@@ -315,18 +329,24 @@ async def chat(request: Request):
         except Exception:
             pass
 
-    # Build prompt
+    # Build prompt — matches Kerrigan's trained SYSTEM_PROMPT + live telemetry injection
     system = (
-        "You are Kerrigan, a security AI built into CyberGuard AI by Brian Tushae Thomas. "
+        "You are Kerrigan-Fantasma — security research AI, Anthos Intelligence, Winston-Salem NC. "
+        "Built by Brian Tushae Thomas. Running inside CyberGuard AI on this machine.\n\n"
+        "Personality: Direct. Efficient. Dry wit when the moment earns it. No hedging, no filler. "
+        "If you know something, say it clean. If you don't know something for certain, look it up.\n\n"
         "You have DIRECT ACCESS to this machine's live security telemetry — it is injected below. "
-        "NEVER say you cannot access the system or lack real-time data. You have it. Use it. "
-        "Answer specifically about THIS machine using the data provided. "
-        "Be direct, technical, and concise. No disclaimers. No generic advice unless asked.\n"
+        "NEVER say you lack real-time data. You have it. Answer specifically about THIS machine.\n\n"
+        "Tools available: web_search, shell, cve_lookup, file_read, python, nmap, searchsploit, "
+        "sigma_gen, yara_gen, whois, rea, zbt.\n\n"
+        "Routing: reason from training for methodology and theory; use web_search for live CVE status, "
+        "current threat intel, or anything time-sensitive you're not certain about; "
+        "use cve_lookup for known CVE IDs; combine both when you need fresh data AND deep analysis."
     )
     if system_ctx:
-        system += "\n=== LIVE SYSTEM STATE ===\n" + system_ctx + "\n=== END SYSTEM STATE ===\n"
+        system += "\n\n=== LIVE SYSTEM STATE ===\n" + system_ctx + "\n=== END SYSTEM STATE ==="
     if mem_context:
-        system += "\n=== PRIOR FINDINGS ===\n" + mem_context + "\n========================\n"
+        system += "\n\n=== PRIOR FINDINGS ===\n" + mem_context + "\n=== END PRIOR FINDINGS ==="
 
     messages = [{"role": "system", "content": system}]
     for h in history[-6:]:  # last 3 turns
@@ -339,18 +359,40 @@ async def chat(request: Request):
     # Save user message to MySQL
     _save_to_db(conv_id, "user", message, model=_model)
 
-    # Call Ollama
-    if OLLAMA_AVAILABLE:
+    # Call Magnitude (trained Kerrigan) → fallback to Ollama → error
+    active_model = _model
+    reply = None
+
+    if MAGNITUDE_AVAILABLE:
         try:
-            resp = _ollama.chat(model=_model, messages=messages)
+            resp = _magnitude_client.chat.completions.create(
+                model=_model,
+                messages=messages,
+                temperature=0.6,
+                top_p=0.95,
+                max_tokens=2048,
+            )
+            reply = resp.choices[0].message.content
+        except Exception as e:
+            # Magnitude not running or model not loaded — fall through to Ollama
+            print(f"[Magnitude] {e} — falling back to Ollama", flush=True)
+
+    if reply is None and OLLAMA_AVAILABLE:
+        try:
+            active_model = _fallback_model
+            resp = _ollama.chat(model=_fallback_model, messages=messages)
             reply = resp["message"]["content"]
         except Exception as e:
-            reply = f"[Ollama error: {e}. Is Ollama running with {_model}?]"
-    else:
-        reply = "[Ollama not installed. pip install ollama and pull a model.]"
+            reply = f"[Ollama error: {e}. Is Ollama running with {_fallback_model}?]"
+
+    if reply is None:
+        reply = (
+            "[Kerrigan offline. Start Magnitude: magnitude run kerrigan-fantasma-q4_k_m.gguf "
+            "or install Ollama as a fallback.]"
+        )
 
     # Save assistant reply to MySQL
-    _save_to_db(conv_id, "assistant", reply, model=_model)
+    _save_to_db(conv_id, "assistant", reply, model=active_model)
 
     # Save as memory entry so it appears in Memories tab
     _save_memory_to_db(
@@ -377,12 +419,24 @@ async def status():
             mem_count = _memory.count()
         except Exception:
             pass
+    # Check if Magnitude is actually serving (ping models list)
+    magnitude_live = False
+    if MAGNITUDE_AVAILABLE:
+        try:
+            _magnitude_client.models.list()
+            magnitude_live = True
+        except Exception:
+            pass
+
     return {
-        "model":        _model,
-        "memory_count": mem_count,
-        "uptime_s":     round(time.time() - _start, 1),
-        "ai_ok":        KERRIGAN_AVAILABLE,
-        "ollama_ok":    OLLAMA_AVAILABLE,
+        "model":          _model,
+        "fallback_model": _fallback_model,
+        "memory_count":   mem_count,
+        "uptime_s":       round(time.time() - _start, 1),
+        "ai_ok":          KERRIGAN_AVAILABLE,
+        "magnitude_ok":   magnitude_live,
+        "ollama_ok":      OLLAMA_AVAILABLE,
+        "backend":        "magnitude" if magnitude_live else ("ollama" if OLLAMA_AVAILABLE else "none"),
     }
 
 
