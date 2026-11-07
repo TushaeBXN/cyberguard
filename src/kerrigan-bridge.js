@@ -7,7 +7,8 @@
  * Falls back to "offline" mode if kerrigan-fantasma path isn't configured.
  */
 
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
+const crypto    = require('crypto');
 const http       = require('http');
 const path       = require('path');
 const fs         = require('fs');
@@ -18,6 +19,9 @@ const PORT         = 7432;
 const KERRIGAN_DIR = process.env.KERRIGAN_PATH ||
                      path.join(require('os').homedir(), 'Desktop', 'kerrigan-fantasma');
 const SERVER_SCRIPT = path.join(__dirname, 'kerrigan_server.py');
+
+// Random per-launch secret shared only with the Python child process.
+const API_TOKEN   = crypto.randomBytes(32).toString('hex');
 
 let serverProcess = null;
 let _ready        = false;
@@ -32,11 +36,15 @@ function start() {
   }
 
   // Kill any stale process holding our port
-  try { require('child_process').execSync(`lsof -ti:${PORT} | xargs kill -9 2>/dev/null || true`); } catch (_) {}
+  try {
+    const pids = execFileSync('lsof', ['-ti', `tcp:${PORT}`], { stdio: ['ignore', 'pipe', 'ignore'] })
+      .toString().split('\n').map(s => parseInt(s, 10)).filter(n => Number.isInteger(n) && n > 1 && n !== process.pid);
+    for (const pid of pids) { try { process.kill(pid, 'SIGKILL'); } catch (_) {} }
+  } catch (_) { /* lsof exits non-zero when nothing is listening */ }
 
   serverProcess = spawn('python3', [SERVER_SCRIPT], {
     cwd:  KERRIGAN_DIR,
-    env:  { ...process.env, KERRIGAN_PATH: KERRIGAN_DIR },
+    env:  { ...process.env, KERRIGAN_PATH: KERRIGAN_DIR, CYBERGUARD_API_TOKEN: API_TOKEN },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
@@ -70,7 +78,7 @@ function post(endpoint, body) {
       port:     PORT,
       path:     endpoint,
       method:   'POST',
-      headers:  { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) },
+      headers:  { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data), 'X-CyberGuard-Token': API_TOKEN },
     }, (res) => {
       let raw = '';
       res.on('data', (c) => raw += c);
@@ -87,7 +95,7 @@ function post(endpoint, body) {
 
 function get(endpoint) {
   return new Promise((resolve, reject) => {
-    http.get({ hostname: '127.0.0.1', port: PORT, path: endpoint }, (res) => {
+    http.get({ hostname: '127.0.0.1', port: PORT, path: endpoint, headers: { 'X-CyberGuard-Token': API_TOKEN } }, (res) => {
       let raw = '';
       res.on('data', (c) => raw += c);
       res.on('end', () => {

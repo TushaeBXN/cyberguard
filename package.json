@@ -6,9 +6,12 @@
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",
-    "dist:mac": "electron-builder --mac --publish always",
-    "dist:win": "electron-builder --win --publish always",
-    "dist:all": "electron-builder --mac --win --publish always",
+    "dist:mac": "electron-builder --mac --publish never",
+    "dist:win": "electron-builder --win --publish never",
+    "dist:all": "electron-builder --mac --win --publish never",
+    "release:mac": "electron-builder --mac --publish always",
+    "release:win": "electron-builder --win --publish always",
+    "audit": "npm audit --audit-level=high",
     "pack": "electron-builder --dir"
   },
   "build": {
@@ -35,7 +38,7 @@
           ]
         }
       ],
-      "hardenedRuntime": false,
+      "hardenedRuntime": true,
       "gatekeeperAssess": false,
       "icon": "assets/icon.png"
     },
