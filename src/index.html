@@ -1470,6 +1470,120 @@ function ThreatIntelView() {
   );
 }
 
+// ── Practice Range ────────────────────────────────────────────────────────────
+function PracticeRangeView() {
+  const [status, setStatus] = useState({ running: false });
+  const [events, setEvents] = useState([]);
+  const [busy,   setBusy]   = useState(false);
+  const [hints,  setHints]  = useState({});
+
+  const poll = async () => {
+    if (!cg.rangeStatus) return;
+    const s = await cg.rangeStatus();
+    setStatus(s || { running: false });
+    if (s && s.running && cg.rangeLog) setEvents(((await cg.rangeLog()) || {}).events || []);
+  };
+
+  useEffect(() => {
+    poll();
+    const t = setInterval(poll, 3000);
+    return () => clearInterval(t);
+  }, []);
+
+  const toggle = async () => {
+    setBusy(true);
+    try { setStatus(await (status.running ? cg.rangeStop() : cg.rangeStart())); await poll(); }
+    finally { setBusy(false); }
+  };
+
+  const open  = p => cg.openUrl && cg.openUrl(status.url + p);
+  const clock = t => new Date(t * 1000).toLocaleTimeString();
+  const challenges = status.challenges || [];
+
+  return (
+    <div className="space-y-6">
+      <div className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100">
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
+            <Target className="w-4 h-4 text-purple-600"/>Practice Range
+          </h3>
+          <div className="flex items-center gap-2">
+            {status.running && (
+              <button onClick={()=>open('/')} className="px-4 py-2 bg-gray-50 text-gray-700 rounded-lg text-sm hover:bg-gray-100">
+                Open target in browser
+              </button>
+            )}
+            <button onClick={toggle} disabled={busy}
+              className={`px-4 py-2 text-white rounded-lg text-sm disabled:opacity-50 ${status.running?'bg-red-600':'bg-blue-600 hover:bg-blue-700'}`}>
+              {busy ? 'Working…' : status.running ? 'Stop range' : 'Start range'}
+            </button>
+          </div>
+        </div>
+        <div className="text-sm text-gray-600">
+          A deliberately vulnerable web app that runs on this machine — no VM, no Docker. It listens on 127.0.0.1 only,
+          keeps everything in memory, and resets every time it restarts.
+        </div>
+        <div className="flex items-center gap-2 mt-3 text-xs text-gray-600">
+          <span className={`px-2 py-0.5 rounded-full ${status.running?'bg-green-100 text-green-800':'bg-gray-100 text-gray-700'}`}>
+            {status.running ? 'Running' : 'Stopped'}
+          </span>
+          {status.running && <span className="font-mono">{status.url}</span>}
+          {status.running && <span>{status.solved} of {status.total} solved</span>}
+          {!status.running && status.error && <span className="text-red-600">{status.error}</span>}
+        </div>
+      </div>
+
+      {status.running && (
+        <div className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100">
+          <h3 className="text-lg font-bold text-gray-900 mb-3">Challenges — attack</h3>
+          <div className="space-y-2">
+            {challenges.map(c => (
+              <div key={c.id} className="flex items-start gap-3 p-3 bg-gray-50 rounded-lg">
+                <span className={`px-2 py-0.5 text-xs rounded-full flex-shrink-0 ${c.solved?'bg-green-100 text-green-800':'bg-gray-100 text-gray-700'}`}>
+                  {c.solved ? 'Solved' : 'Open'}
+                </span>
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-medium text-gray-900">{c.title}</div>
+                  <div className="flex items-center gap-2 mt-1 text-xs text-gray-400">
+                    <span>{c.category}</span><span>{c.ref}</span><span className="font-mono">{c.where}</span>
+                  </div>
+                  {hints[c.id] && <div className="text-xs text-gray-600 mt-1">{c.hint}</div>}
+                </div>
+                <button onClick={()=>setHints(h=>({...h,[c.id]:!h[c.id]}))}
+                  className="px-3 py-2 bg-white border border-gray-200 text-gray-700 rounded-lg text-xs flex-shrink-0 hover:bg-gray-100">
+                  {hints[c.id] ? 'Hide hint' : 'Hint'}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {status.running && (
+        <div className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100">
+          <h3 className="text-lg font-bold text-gray-900 mb-3">Detection log — defend</h3>
+          <div className="text-xs text-gray-400 mb-3">
+            What the target's detectors caught while you attacked. If an attack worked and nothing shows here, you found a detection gap — write the rule for it.
+          </div>
+          <div className="space-y-2">
+            {events.map((e,i) => (
+              <div key={i} className="flex items-start gap-3 p-3 bg-gray-50 rounded-lg">
+                <span className="text-xs text-gray-400 font-mono flex-shrink-0">{clock(e.time)}</span>
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-medium text-gray-900">{e.technique} <span className="text-xs text-gray-400">{e.ref}</span></div>
+                  <div className="text-xs text-gray-600 mt-1">{e.detail}</div>
+                  <div className="text-xs text-gray-400 font-mono mt-1 truncate">{e.method} {e.path}</div>
+                </div>
+              </div>
+            ))}
+            {events.length === 0 && <div className="text-xs text-gray-400 text-center py-4">Nothing detected yet</div>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ── Module config (all static class names so Tailwind JIT detects them) ───────
 const MODULES = [
   {id:'dashboard',       label:'Dashboard',           Icon:Activity,      bg:'bg-blue-50',   txt:'text-blue-700',   bdr:'border-blue-200',   ico:'text-blue-600'  },
@@ -1479,6 +1593,7 @@ const MODULES = [
   {id:'packet-analyzer', label:'Packet Analysis',      Icon:Network,       bg:'bg-green-50',  txt:'text-green-700',  bdr:'border-green-200',  ico:'text-green-600' },
   {id:'vuln-scanner',    label:'Vuln Scanner',         Icon:Bug,           bg:'bg-red-50',    txt:'text-red-700',    bdr:'border-red-200',    ico:'text-red-600'   },
   {id:'pen-testing',     label:'Penetration Testing',  Icon:Target,        bg:'bg-purple-50', txt:'text-purple-700', bdr:'border-purple-200', ico:'text-purple-600'},
+  {id:'practice-range',  label:'Practice Range',       Icon:Play,          bg:'bg-purple-50', txt:'text-purple-700', bdr:'border-purple-200', ico:'text-purple-600'},
   {id:'crypto-audit',    label:'Crypto Audit',         Icon:Lock,          bg:'bg-yellow-50', txt:'text-yellow-700', bdr:'border-yellow-200', ico:'text-yellow-600'},
   {id:'ids-ips',         label:'IDS / IPS',            Icon:Shield,        bg:'bg-orange-50', txt:'text-orange-700', bdr:'border-orange-200', ico:'text-orange-600'},
   {id:'forensics',       label:'Forensics',            Icon:Search,        bg:'bg-pink-50',   txt:'text-pink-700',   bdr:'border-pink-200',   ico:'text-pink-600'  },
@@ -1611,6 +1726,7 @@ function App() {
           {active==='packet-analyzer' && <PacketAnalyzerView connections={conns}/>}
           {active==='vuln-scanner'    && <VulnScannerView secChecks={secChecks}/>}
           {active==='pen-testing'     && <PenTestingView/>}
+          {active==='practice-range'  && <PracticeRangeView/>}
           {active==='crypto-audit'    && <CryptoAuditView/>}
           {active==='ids-ips'         && <IDSIPSView threats={threats}/>}
           {active==='forensics'       && <ForensicsView/>}

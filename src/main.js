@@ -7,6 +7,7 @@ const si      = require('systeminformation');
 const store   = require('./store');
 const feeds   = require('./feeds');
 const kerrigan = require('./kerrigan-bridge');
+const range    = require('./range');
 
 // Real monitors
 const connMonitor = require('./monitors/connections');
@@ -438,6 +439,13 @@ ipcMain.handle('open-url', (_, url) => {
   return true;
 });
 
+// ── IPC: Practice Range (local, deliberately vulnerable target) ──────────────
+
+ipcMain.handle('range-start',  () => range.start());
+ipcMain.handle('range-stop',   () => range.stop());
+ipcMain.handle('range-status', () => range.status());
+ipcMain.handle('range-log',    () => range.log());
+
 // ── Kerrigan DB IPC ───────────────────────────────────────────────────────────
 
 // ── Real security tool IPC ────────────────────────────────────────────────────
@@ -538,8 +546,11 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   stopMonitoring();
   kerrigan.stop();
+  range.stop();
   if (process.platform !== 'darwin') app.quit();
 });
+
+app.on('will-quit', () => { range.stop(); });
 
 app.on('activate', () => {
   if (BrowserWindow.getAllWindows().length === 0) createWindow();

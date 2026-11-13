@@ -11,11 +11,13 @@ A standalone Electron desktop app that combines real-time system monitoring, AI-
 | Module | Capability |
 |---|---|
 | **Dashboard** | Live CPU, RAM, Net I/O, threat count, security check status |
+| **Threat Intel** | CISA KEV, recent critical NVD CVEs with EPSS scores, and security news in one feed |
 | **AI Assistant** | Chat with Kerrigan AI — answers questions about *your actual machine* using live telemetry |
 | **AI Auto-Patcher** | Multi-agent fuzzing system (7 agents) — finds and patches vulnerabilities autonomously |
 | **Packet Analysis** | Live network connection monitor with process attribution |
 | **Vuln Scanner** | CVE scanning, IP reputation, URL checking, breach detection |
 | **Penetration Testing** | SQL injection, XSS, brute force testing against local services |
+| **Practice Range** | Deliberately vulnerable local web app with 8 attack challenges and a live detection log — no VM needed |
 | **Crypto Audit** | PQC key status (ML-KEM-768, SLH-DSA), certificate tracking, weak password detection |
 | **IDS / IPS** | Real-time threat detection, honeypot activity, adaptive defense rules |
 | **Forensics** | Live process inspector with kill capability, threat attribution, distillation attack detection |
@@ -156,6 +158,35 @@ That's it. The app launches, starts all monitors, connects to Kerrigan, and begi
 
 ---
 
+## Practice Range
+
+A deliberately vulnerable web app ("Harbor Supply") for practising offense and defense without a VM or Docker. It is plain Python, standard library only.
+
+Start it from the **Practice Range** panel, or on its own:
+
+```bash
+python3 src/range/target.py
+```
+
+Then attack `http://127.0.0.1:8899` with a browser, `curl`, or your own scripts.
+
+| Challenge | Technique |
+|---|---|
+| Log in without a password | SQL injection (auth bypass) |
+| Read a table you were never shown | SQL injection (UNION) |
+| Make the search page run your script | Reflected XSS |
+| Leave a script for the next visitor | Stored XSS |
+| Read someone else's note | Broken access control (IDOR) |
+| Escape the downloads folder | Path traversal |
+| Guess the operator's password | Password guessing, no lockout |
+| Become a user who cannot log in | Forged session cookie |
+
+Each challenge has a flag that changes every run; a challenge is marked solved when its flag is sent back to you. The panel's **Detection log** shows what the target's detectors caught while you attacked, so every exercise has a defensive half: if an attack worked and nothing was logged, write the rule that would have caught it.
+
+**Safety:** the target binds to `127.0.0.1` only and rejects other `Host` headers. Its database is in-memory SQLite and its "filesystem" is a Python dict, so the vulnerabilities are real but cannot reach real files or run commands. Everything resets on restart. Do not change the bind address or expose the port.
+
+---
+
 ## Quick Reference
 
 | Task | Command |
@@ -182,6 +213,9 @@ cyberguard/
 │   ├── kerrigan_server.py   # FastAPI backend — chat, hunt, DB endpoints
 │   ├── feeds.js             # Threat intelligence feed aggregator
 │   ├── store.js             # Encrypted local credential store
+│   ├── range.js             # Starts/stops the Practice Range target
+│   ├── range/
+│   │   └── target.py        # Deliberately vulnerable practice app (127.0.0.1 only)
 │   ├── data/
 │   │   └── adaptive_defense.jsonl  # Attack rules written by AdaptiveDefense engine
 │   ├── monitors/

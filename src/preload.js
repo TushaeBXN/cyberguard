@@ -31,6 +31,12 @@ contextBridge.exposeInMainWorld('cyberguard', {
   getFeeds:     () => ipcRenderer.invoke('get-feeds'),
   refreshFeeds: () => ipcRenderer.invoke('refresh-feeds'),
 
+  // Practice Range
+  rangeStart:  () => ipcRenderer.invoke('range-start'),
+  rangeStop:   () => ipcRenderer.invoke('range-stop'),
+  rangeStatus: () => ipcRenderer.invoke('range-status'),
+  rangeLog:    () => ipcRenderer.invoke('range-log'),
+
   // Credentials (encrypted, local only)
   credGetMasked:  ()         => ipcRenderer.invoke('cred-get-masked'),
   credConfigured: ()         => ipcRenderer.invoke('cred-configured'),
