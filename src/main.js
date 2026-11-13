@@ -429,7 +429,14 @@ ipcMain.handle('check-password-breach', async (_, password) => {
 // ── IPC: App info ─────────────────────────────────────────────────────────────
 
 ipcMain.handle('get-version', () => app.getVersion());
-ipcMain.handle('open-url', (_, url) => shell.openExternal(url));
+ipcMain.handle('open-url', (_, url) => {
+  // Feed links come from third-party RSS — only ever hand web URLs to the OS.
+  let parsed;
+  try { parsed = new URL(String(url)); } catch { return false; }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+  shell.openExternal(parsed.toString());
+  return true;
+});
 
 // ── Kerrigan DB IPC ───────────────────────────────────────────────────────────
 

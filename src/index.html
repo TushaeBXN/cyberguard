@@ -1390,9 +1390,90 @@ function AIAssistantView({ stats, threats, secChecks, ports }) {
   );
 }
 
+// ── Threat Intel ──────────────────────────────────────────────────────────────
+function ThreatIntelView() {
+  const [items,   setItems]   = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [filter,  setFilter]  = useState('all');
+
+  useEffect(() => {
+    let alive = true;
+    if (cg.getFeeds) cg.getFeeds().then(d => { if (alive && d && d.length) { setItems(d); setLoading(false); } });
+    if (cg.onFeedsUpdated) cg.onFeedsUpdated(d => { setItems(d||[]); setLoading(false); });
+    return () => { alive = false; cg.off && cg.off('feeds-updated'); };
+  }, []);
+
+  const refresh = async () => {
+    if (!cg.refreshFeeds) return;
+    setLoading(true);
+    try { setItems((await cg.refreshFeeds()) || []); } finally { setLoading(false); }
+  };
+
+  const FILTERS = [
+    ['all',       'All',                   () => true],
+    ['exploited', 'Exploited in the wild', i => i.exploited],
+    ['vuln',      'New critical CVEs',     i => i.kind === 'vuln' && !i.exploited],
+    ['news',      'News & advisories',     i => i.kind === 'news'],
+  ];
+  const shown    = items.filter(FILTERS.find(f => f[0] === filter)[2]);
+  const sevColor = s => s==='Critical'?'bg-red-100 text-red-800':s==='High'?'bg-orange-100 text-orange-800':'bg-yellow-100 text-yellow-800';
+  const day      = d => { try { return new Date(d).toLocaleDateString(undefined,{month:'short',day:'numeric'}); } catch { return ''; } };
+
+  return (
+    <div className="space-y-6">
+      <div className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100">
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
+            <Eye className="w-4 h-4 text-blue-500"/>Threat Intelligence
+          </h3>
+          <button onClick={refresh} disabled={loading}
+            className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm hover:bg-blue-700 disabled:opacity-50">
+            {loading ? 'Fetching…' : 'Refresh'}
+          </button>
+        </div>
+        <div className="text-xs text-gray-400 mb-3">
+          CISA KEV · NVD (last 14 days, critical) · FIRST EPSS · CISA advisories · BleepingComputer · The Hacker News · SANS ISC · Krebs on Security
+        </div>
+        <div className="flex gap-2 mb-3">
+          {FILTERS.map(([id,label,fn]) => (
+            <button key={id} onClick={()=>setFilter(id)}
+              className={`px-3 py-2 rounded-lg text-xs font-medium ${filter===id?'bg-blue-600 text-white':'bg-gray-50 text-gray-700 hover:bg-gray-100'}`}>
+              {label} ({items.filter(fn).length})
+            </button>
+          ))}
+        </div>
+        <div className="space-y-2">
+          {shown.map(i => (
+            <div key={i.source+'|'+i.id} className="flex items-start gap-3 p-3 bg-gray-50 rounded-lg">
+              <span className={`px-2 py-0.5 text-xs rounded-full flex-shrink-0 ${sevColor(i.severity)}`}>{i.severity}</span>
+              <div className="flex-1 min-w-0">
+                <button onClick={()=>cg.openUrl && cg.openUrl(i.link)}
+                  className="text-sm font-medium text-blue-700 text-left">{i.title}</button>
+                {i.summary && <div className="text-xs text-gray-600 mt-1">{i.summary}</div>}
+                {i.action && <div className="text-xs text-gray-600 mt-1"><span className="font-medium">Action:</span> {i.action}</div>}
+                <div className="flex items-center gap-2 mt-1 text-xs text-gray-400">
+                  <span>{i.source}</span><span>{day(i.date)}</span>
+                  {i.product && <span>{i.product}</span>}
+                  {i.exploited && <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-800">Exploited in the wild</span>}
+                  {i.ransomware && <span className="px-2 py-0.5 rounded-full bg-orange-100 text-orange-800">Used by ransomware</span>}
+                  {i.score > 0 && <span className="px-2 py-0.5 rounded-full bg-yellow-100 text-yellow-800 font-mono">CVSS {i.score}</span>}
+                  {i.epss != null && <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 font-mono" title="Probability of exploitation in the next 30 days">EPSS {(i.epss*100).toFixed(1)}%</span>}
+                </div>
+              </div>
+            </div>
+          ))}
+          {!loading && shown.length === 0 && <div className="text-xs text-gray-400 text-center py-4">No items — check your connection and press Refresh</div>}
+          {loading && items.length === 0 && <div className="text-xs text-gray-400 text-center py-4">Fetching feeds…</div>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ── Module config (all static class names so Tailwind JIT detects them) ───────
 const MODULES = [
   {id:'dashboard',       label:'Dashboard',           Icon:Activity,      bg:'bg-blue-50',   txt:'text-blue-700',   bdr:'border-blue-200',   ico:'text-blue-600'  },
+  {id:'threat-intel',    label:'Threat Intel',         Icon:Eye,           bg:'bg-red-50',    txt:'text-red-700',    bdr:'border-red-200',    ico:'text-red-600'   },
   {id:'ai-assistant',    label:'AI Assistant',         Icon:MessageSquare, bg:'bg-indigo-50', txt:'text-indigo-700', bdr:'border-indigo-200', ico:'text-indigo-600'},
   {id:'ai-patcher',      label:'AI Auto-Patcher',      Icon:Zap,           bg:'bg-cyan-50',   txt:'text-cyan-700',   bdr:'border-cyan-200',   ico:'text-cyan-600'  },
   {id:'packet-analyzer', label:'Packet Analysis',      Icon:Network,       bg:'bg-green-50',  txt:'text-green-700',  bdr:'border-green-200',  ico:'text-green-600' },
@@ -1524,6 +1605,7 @@ function App() {
         {/* Main content */}
         <div className="flex-1 min-w-0">
           {active==='dashboard'       && <DashboardView stats={stats} threats={threats} secChecks={secChecks}/>}
+          {active==='threat-intel'    && <ThreatIntelView/>}
           {active==='ai-assistant'    && <AIAssistantView stats={stats} threats={threats} secChecks={secChecks} ports={ports}/>}
           {active==='ai-patcher'      && <AIPatcherView/>}
           {active==='packet-analyzer' && <PacketAnalyzerView connections={conns}/>}

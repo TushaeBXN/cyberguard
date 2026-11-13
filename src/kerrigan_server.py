@@ -593,15 +593,25 @@ async def network_routes():
 async def scan_cve(q: str = "macos"):
     import requests as req
     try:
-        url = f"https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch={q}&resultsPerPage=10"
-        r = req.get(url, timeout=10, headers={"User-Agent": "CyberGuardAI/1.0"})
+        url = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+        hdrs = {"User-Agent": "CyberGuardAI/1.0"}
+        # NVD returns oldest-first and has no sort option, so ask for the count
+        # first and then fetch the last page to get the newest CVEs.
+        r = req.get(url, params={"keywordSearch": q, "resultsPerPage": 1}, timeout=15, headers=hdrs)
+        r.raise_for_status()
         data = r.json()
+        total = data.get("totalResults", 0)
+        if total > 1:
+            r = req.get(url, params={"keywordSearch": q, "resultsPerPage": 10,
+                                     "startIndex": max(0, total - 10)}, timeout=15, headers=hdrs)
+            r.raise_for_status()
+            data = r.json()
         vulns = []
-        for item in data.get("vulnerabilities", []):
+        for item in reversed(data.get("vulnerabilities", [])):
             cve  = item.get("cve", {})
             cvss = 0
             metrics = cve.get("metrics", {})
-            for key in ["cvssMetricV31","cvssMetricV30","cvssMetricV2"]:
+            for key in ["cvssMetricV31","cvssMetricV30","cvssMetricV40","cvssMetricV2"]:
                 if key in metrics and metrics[key]:
                     cvss = metrics[key][0].get("cvssData",{}).get("baseScore", 0)
                     break
@@ -615,7 +625,7 @@ async def scan_cve(q: str = "macos"):
                 "description": desc[:200],
                 "published": cve.get("published","")[:10],
             })
-        return {"query": q, "total": data.get("totalResults", 0), "vulns": vulns}
+        return {"query": q, "total": total, "vulns": vulns}
     except Exception as e:
         return {"query": q, "total": 0, "vulns": [], "error": str(e)}
 
