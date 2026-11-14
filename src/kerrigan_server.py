@@ -81,7 +81,7 @@ _memory   = None
 # Model name in Magnitude catalog — set to your GGUF filename (without extension) after export
 # Until trained model is ready, falls back to Ollama deepseek-coder:6.7b
 _model         = os.environ.get("KERRIGAN_MODEL", "kerrigan-fantasma-q4_k_m")
-_fallback_model = "deepseek-coder:6.7b"
+_fallback_model = "kerrigan"
 
 # ── MySQL direct connection ────────────────────────────────────────────────────
 import hashlib
