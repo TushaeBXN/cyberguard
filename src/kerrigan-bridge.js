@@ -62,7 +62,7 @@ function isReady() { return _ready; }
 
 // ── HTTP helpers ──────────────────────────────────────────────────────────────
 
-function post(endpoint, body) {
+function post(endpoint, body, extraHeaders = {}) {
   return new Promise((resolve, reject) => {
     const data = JSON.stringify(body);
     const req  = http.request({
@@ -70,7 +70,7 @@ function post(endpoint, body) {
       port:     PORT,
       path:     endpoint,
       method:   'POST',
-      headers:  { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) },
+      headers:  { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data), ...extraHeaders },
     }, (res) => {
       let raw = '';
       res.on('data', (c) => raw += c);

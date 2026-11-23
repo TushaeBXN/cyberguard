@@ -457,6 +457,49 @@ async def hunt(request: Request):
         return {"error": str(e), "findings": [], "risk_score": 0}
 
 
+# ── System Hardening (ported from ai-security-agent) ──────────────────────────
+
+import hardening
+
+def _hardening_ask(prompt):
+    """Local-model completion for hardening explanations: Magnitude, then Ollama. Returns (text, model)."""
+    messages = [{"role": "user", "content": prompt}]
+    if MAGNITUDE_AVAILABLE:
+        try:
+            resp = _magnitude_client.chat.completions.create(model=_model, messages=messages,
+                                                             temperature=0.2, max_tokens=2048)
+            return resp.choices[0].message.content, _model
+        except Exception:
+            pass
+    if OLLAMA_AVAILABLE:
+        resp = _ollama.chat(model=_fallback_model, messages=messages)
+        return resp["message"]["content"], _fallback_model
+    raise RuntimeError("No local model running (start Magnitude or Ollama)")
+
+def _from_app(request: Request) -> bool:
+    # A custom header forces a CORS preflight, which this server never approves,
+    # so web pages open in a browser can't trigger scans or fixes.
+    return request.headers.get("x-cyberguard-client") == "electron"
+
+@app.post("/hardening/scan")
+async def hardening_scan(request: Request):
+    if not _from_app(request):
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+    body = await request.json()
+    return await hardening.scan(body.get("modules"), _hardening_ask if body.get("explain", True) else None)
+
+@app.get("/hardening/history")
+async def hardening_history(limit: int = 20):
+    return hardening.history(limit)
+
+@app.post("/hardening/fix")
+async def hardening_fix(request: Request):
+    if not _from_app(request):
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+    body = await request.json()
+    return await hardening.apply_fix(int(body.get("scan_id", 0)), str(body.get("check", "")))
+
+
 # ── Real Pen Testing ──────────────────────────────────────────────────────────
 
 @app.get("/pentest/headers")

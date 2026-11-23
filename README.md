@@ -15,6 +15,7 @@ A standalone Electron desktop app that combines real-time system monitoring, AI-
 | **AI Assistant** | Chat with Kerrigan AI — answers questions about *your actual machine* using live telemetry |
 | **AI Auto-Patcher** | Multi-agent fuzzing system (7 agents) — finds and patches vulnerabilities autonomously |
 | **Packet Analysis** | Live network connection monitor with process attribution |
+| **Hardening** | Scans ports open to the network, SSH settings, insecure services, pending updates, firewall and FileVault; Kerrigan explains each issue; one-click fixes with confirmation |
 | **Vuln Scanner** | CVE scanning, IP reputation, URL checking, breach detection |
 | **Penetration Testing** | SQL injection, XSS, brute force testing against local services |
 | **Practice Range** | Deliberately vulnerable local web app with 8 attack challenges and a live detection log — no VM needed |
@@ -187,6 +188,32 @@ Each challenge has a flag that changes every run; a challenge is marked solved w
 
 ---
 
+## System Hardening
+
+The **Hardening** panel audits this machine and helps close what it finds (merged in from the old `ai-security-agent` repo).
+
+| Check | What it looks at |
+|---|---|
+| Network | TCP ports reachable from other machines (loopback-only ports and CyberGuard's own honeypots are ignored) |
+| Accounts | Effective `sshd` settings (root login, empty passwords, password login, X11), DSA host keys, the macOS root account |
+| Services | Telnet, rsh/rlogin/rexec, FTP, TFTP, SNMP, rpcbind, NFS daemons |
+| Updates | `softwareupdate`, Homebrew, apt/dnf |
+| Firewall | macOS firewall + stealth mode; UFW / firewalld on Linux |
+| Encryption | FileVault; LUKS on Linux |
+
+How it stays safe:
+
+- **Scans are read-only** and never use `sudo`.
+- **Kerrigan only explains.** Every fix command is written in `src/hardening/fixes.py`; nothing the model or the UI says becomes a command.
+- **Fixes run one at a time, after you confirm**, and the admin password goes to the macOS (or polkit) dialog, never to CyberGuard.
+- **SSH changes are tested before they apply.** The config is backed up to `*.cyberguard.bak`, checked with `sshd -t`, and restored if sshd rejects it.
+- Each fix re-runs its check to confirm it worked. History is kept in `~/.cyberguard/hardening.db`.
+- Scan and fix requests must carry an app-only header, so a web page in your browser can't trigger them on `localhost:7432`.
+
+Tests: `python3 tests/test_hardening.py`
+
+---
+
 ## Quick Reference
 
 | Task | Command |
@@ -214,6 +241,7 @@ cyberguard/
 │   ├── feeds.js             # Threat intelligence feed aggregator
 │   ├── store.js             # Encrypted local credential store
 │   ├── range.js             # Starts/stops the Practice Range target
+│   ├── hardening/           # System hardening: checks/, fixes.py (fixed fix table), agent.py
 │   ├── range/
 │   │   └── target.py        # Deliberately vulnerable practice app (127.0.0.1 only)
 │   ├── data/
