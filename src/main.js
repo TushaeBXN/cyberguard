@@ -458,6 +458,12 @@ ipcMain.handle('network-routes',   async () => { try { return await kerrigan.get
 ipcMain.handle('scan-cve',         async (_, q) => { try { return await kerrigan.get(`/scan/cve?q=${encodeURIComponent(q)}`); } catch(e) { return {error:e.message}; }});
 ipcMain.handle('patcher-status',   async () => { try { return await kerrigan.get('/patcher/status'); } catch(e) { return {error:e.message}; }});
 
+// System hardening (src/hardening). Scans and fixes need the app header, so only this app can start them.
+const HARDENING_HDR = { 'X-CyberGuard-Client': 'electron' };
+ipcMain.handle('hardening-scan',    async (_, opts = {}) => { try { return await kerrigan.post('/hardening/scan', opts, HARDENING_HDR); } catch(e) { return {error:e.message}; }});
+ipcMain.handle('hardening-history', async ()             => { try { return await kerrigan.get('/hardening/history'); } catch(e) { return {error:e.message}; }});
+ipcMain.handle('hardening-fix',     async (_, scanId, check) => { try { return await kerrigan.post('/hardening/fix', {scan_id: scanId, check}, HARDENING_HDR); } catch(e) { return {error:e.message}; }});
+
 ipcMain.handle('honeypot-counts', async () => {
   try { return await kerrigan.get('/honeypot/counts'); }
   catch (e) { return { ssh: 0, web: 0, database: 0, total: 0, recent: [], error: e.message }; }
