@@ -24,13 +24,16 @@ DB_PORT = int(os.environ.get("DB_PORT", 3306))
 DB_USER = os.environ.get("DB_USER", "root")
 DB_PASS = os.environ.get("DB_PASS", "")
 DB_NAME = os.environ.get("DB_NAME", "kerrigan_db")
+# Honeypots listen on loopback unless you opt in (e.g. HONEYPOT_BIND=0.0.0.0 on an isolated VM).
+HONEYPOT_BIND = os.environ.get("HONEYPOT_BIND", "127.0.0.1")
 
 # ── Add kerrigan-fantasma to path ─────────────────────────────────────────────
 KERRIGAN_DIR = os.environ.get("KERRIGAN_PATH", str(Path(__file__).parent))
 sys.path.insert(0, KERRIGAN_DIR)
 os.chdir(KERRIGAN_DIR)
 
-from fastapi import FastAPI, Request
+import re
+from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse
 from contextlib import asynccontextmanager
 import uvicorn
@@ -74,6 +77,57 @@ async def lifespan(app):
     yield
 
 app       = FastAPI(title="CyberGuard AI Server", lifespan=lifespan)
+
+# ── Security: API token, host check, target allowlist ────────────────────────
+import hmac, ipaddress, secrets, socket
+from urllib.parse import urlparse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+# The Electron main process generates a random token per launch and passes it in
+# via the environment. If it is missing we generate one nobody knows, so the
+# server fails closed instead of running unauthenticated.
+API_TOKEN = os.environ.get("CYBERGUARD_API_TOKEN") or secrets.token_urlsafe(32)
+if not os.environ.get("CYBERGUARD_API_TOKEN"):
+    print("[Server] CYBERGUARD_API_TOKEN not set - all requests will be rejected. "
+          "Set it to a long random string to use the server standalone.", file=sys.stderr)
+
+# Blocks DNS-rebinding: browsers can't talk to us under an attacker-controlled name.
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
+@app.middleware("http")
+async def _require_token(request: Request, call_next):
+    supplied = request.headers.get("x-cyberguard-token", "")
+    if not hmac.compare_digest(supplied.encode(), API_TOKEN.encode()):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    return await call_next(request)
+
+# Active-testing endpoints (port scan, TLS check, header check) may only touch
+# networks you list here. Default: loopback + private ranges only.
+# Example: CYBERGUARD_ALLOWED_TARGETS="10.0.0.0/8,192.168.1.0/24,myhost.example.com"
+_DEFAULT_ALLOWED = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12",
+                    "192.168.0.0/16", "fc00::/7"]
+_ALLOWED_NETS, _ALLOWED_NAMES = [], set()
+for _item in [x.strip() for x in os.environ.get("CYBERGUARD_ALLOWED_TARGETS", "").split(",") if x.strip()] or _DEFAULT_ALLOWED:
+    try:
+        _ALLOWED_NETS.append(ipaddress.ip_network(_item, strict=False))
+    except ValueError:
+        _ALLOWED_NAMES.add(_item.lower())
+
+def _require_allowed_target(host: str):
+    """Raise 403 unless every address `host` resolves to is in the allowlist."""
+    host = (host or "").strip().strip("[]")
+    if not host or host.startswith("-") or len(host) > 253 or not re.fullmatch(r"[A-Za-z0-9.:_-]+", host):
+        raise HTTPException(400, "invalid target")
+    if host.lower() in _ALLOWED_NAMES:
+        return
+    try:
+        addrs = {ai[4][0] for ai in socket.getaddrinfo(host, None)}
+    except socket.gaierror:
+        raise HTTPException(400, "target does not resolve")
+    for a in addrs:
+        ip = ipaddress.ip_address(a.split("%")[0])
+        if not any(ip in n for n in _ALLOWED_NETS):
+            raise HTTPException(403, f"{host} is outside CYBERGUARD_ALLOWED_TARGETS")
 _start    = time.time()
 _router   = None
 _overmind = None
@@ -234,7 +288,7 @@ MYSQL_GREETING = (
     b"mysql_native_password\x00"
 )
 
-async def _ssh_honeypot(host="0.0.0.0", port=2222):
+async def _ssh_honeypot(host=HONEYPOT_BIND, port=2222):
     async def handle(reader, writer):
         peer = writer.get_extra_info("peername") or ("unknown", 0)
         ip, p = peer[0], peer[1]
@@ -257,7 +311,7 @@ async def _ssh_honeypot(host="0.0.0.0", port=2222):
     except Exception as e:
         print(f"[Honeypot] SSH failed on {port}: {e}")
 
-async def _web_honeypot(host="0.0.0.0", port=8080):
+async def _web_honeypot(host=HONEYPOT_BIND, port=8080):
     async def handle(reader, writer):
         peer = writer.get_extra_info("peername") or ("unknown", 0)
         ip, p = peer[0], peer[1]
@@ -281,7 +335,7 @@ async def _web_honeypot(host="0.0.0.0", port=8080):
     except Exception as e:
         print(f"[Honeypot] Web failed on {port}: {e}")
 
-async def _db_honeypot(host="0.0.0.0", port=3307):
+async def _db_honeypot(host=HONEYPOT_BIND, port=3307):
     async def handle(reader, writer):
         peer = writer.get_extra_info("peername") or ("unknown", 0)
         ip, p = peer[0], peer[1]
@@ -476,15 +530,8 @@ def _hardening_ask(prompt):
         return resp["message"]["content"], _fallback_model
     raise RuntimeError("No local model running (start Magnitude or Ollama)")
 
-def _from_app(request: Request) -> bool:
-    # A custom header forces a CORS preflight, which this server never approves,
-    # so web pages open in a browser can't trigger scans or fixes.
-    return request.headers.get("x-cyberguard-client") == "electron"
-
 @app.post("/hardening/scan")
 async def hardening_scan(request: Request):
-    if not _from_app(request):
-        return JSONResponse({"error": "forbidden"}, status_code=403)
     body = await request.json()
     return await hardening.scan(body.get("modules"), _hardening_ask if body.get("explain", True) else None)
 
@@ -494,8 +541,6 @@ async def hardening_history(limit: int = 20):
 
 @app.post("/hardening/fix")
 async def hardening_fix(request: Request):
-    if not _from_app(request):
-        return JSONResponse({"error": "forbidden"}, status_code=403)
     body = await request.json()
     return await hardening.apply_fix(int(body.get("scan_id", 0)), str(body.get("check", "")))
 
@@ -506,8 +551,14 @@ async def hardening_fix(request: Request):
 async def pentest_headers(url: str = "http://localhost"):
     import requests as req
     results = []
+    _u = urlparse(url)
+    if _u.scheme not in ("http", "https") or not _u.hostname:
+        raise HTTPException(400, "url must be http(s)")
+    _require_allowed_target(_u.hostname)
     try:
-        r = req.get(url, timeout=5, verify=False, allow_redirects=True)
+        # verify=False: this tool inspects headers on self-signed lab hosts.
+        # Redirects are not followed so a response can't bounce us off-allowlist.
+        r = req.get(url, timeout=5, verify=False, allow_redirects=False)
         headers = r.headers
         checks = [
             ("Strict-Transport-Security", "HSTS", "Forces HTTPS connections"),
@@ -534,7 +585,11 @@ async def pentest_headers(url: str = "http://localhost"):
 async def pentest_portscan(request: Request):
     body   = await request.json()
     target = body.get("target", "127.0.0.1")
-    ports  = body.get("ports", [21,22,23,25,53,80,443,3306,3307,5432,6379,8080,8443,27017])
+    _require_allowed_target(target)
+    ports  = body.get("ports") or [21,22,23,25,53,80,443,3306,3307,5432,6379,8080,8443,27017]
+    if (not isinstance(ports, list) or len(ports) > 100
+            or not all(isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 65535 for p in ports)):
+        raise HTTPException(400, "ports must be a list of up to 100 integers in 1-65535")
     open_ports = []
     async def check(port):
         try:
@@ -554,6 +609,9 @@ async def pentest_portscan(request: Request):
 @app.get("/pentest/ssl")
 async def pentest_ssl(host: str = "localhost", port: int = 443):
     import subprocess
+    _require_allowed_target(host)
+    if not 1 <= port <= 65535:
+        raise HTTPException(400, "invalid port")
     try:
         cmd = ["openssl", "s_client", "-connect", f"{host}:{port}", "-brief"]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=8,

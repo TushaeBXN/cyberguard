@@ -110,8 +110,8 @@ Create a `.env` file in the project root:
 ```env
 DB_HOST=127.0.0.1
 DB_PORT=3306
-DB_USER=root
-DB_PASS=your_mysql_password
+DB_USER=cyberguard
+DB_PASS=change_me_long_random
 DB_NAME=kerrigan_db
 ```
 
@@ -140,7 +140,7 @@ cd ~/CyberGuardAI && python3 src/kerrigan_server.py
 
 # Terminal 3 — SSH tunnel to Azure VM (keeps honeypot DB connected)
 # Note: Azure sshd requires GatewayPorts yes in /etc/ssh/sshd_config (already configured)
-ssh -i ~/Desktop/cyberguard-honeypot_key.pem -R 3306:localhost:3306 -N azureuser@52.188.227.95
+ssh -i ~/Desktop/<your-key>.pem -R 3306:localhost:3306 -N azureuser@<YOUR_VM_IP>
 
 # Terminal 4 — CyberGuard AI Electron app
 cd ~/CyberGuardAI && npm start
@@ -149,11 +149,13 @@ cd ~/CyberGuardAI && npm start
 **Azure VM honeypot** (separate SSH session — keeps internet-facing honeypots running):
 
 ```bash
-ssh -i ~/Desktop/cyberguard-honeypot_key.pem azureuser@52.188.227.95
+ssh -i ~/Desktop/<your-key>.pem azureuser@<YOUR_VM_IP>
 python3 ~/honeypot.py
 ```
 
-The Azure VM (`52.188.227.95`) runs honeypots exposed to the open internet on ports 2222 (SSH), 8080 (Web), and 3307 (fake MySQL). Hits tunnel back to `kerrigan_db` on the local machine via reverse SSH port forwarding, appear live in the IDS/IPS panel, and trigger toast notifications in the app.
+The Azure VM (`<YOUR_VM_IP>`) runs honeypots exposed to the open internet on ports 2222 (SSH), 8080 (Web), and 3307 (fake MySQL). Hits tunnel back to `kerrigan_db` on the local machine via reverse SSH port forwarding, appear live in the IDS/IPS panel, and trigger toast notifications in the app.
+
+Honeypots listen on `127.0.0.1` by default. On the VM (and only there), set `HONEYPOT_BIND=0.0.0.0` in its `.env` so they accept outside connections.
 
 That's it. The app launches, starts all monitors, connects to Kerrigan, and begins real-time analysis automatically.
 
@@ -208,7 +210,7 @@ How it stays safe:
 - **Fixes run one at a time, after you confirm**, and the admin password goes to the macOS (or polkit) dialog, never to CyberGuard.
 - **SSH changes are tested before they apply.** The config is backed up to `*.cyberguard.bak`, checked with `sshd -t`, and restored if sshd rejects it.
 - Each fix re-runs its check to confirm it worked. History is kept in `~/.cyberguard/hardening.db`.
-- Scan and fix requests must carry an app-only header, so a web page in your browser can't trigger them on `localhost:7432`.
+- Like every Kerrigan endpoint, scan and fix require the per-launch API token, so a web page in your browser or another program can't trigger them on `localhost:7432`.
 
 Tests: `python3 tests/test_hardening.py`
 

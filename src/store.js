@@ -8,22 +8,26 @@
 const crypto  = require('crypto');
 const fs      = require('fs');
 const path    = require('path');
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 
 const ALGO = 'aes-256-gcm';
+
+let safeStorage = null;
+try { ({ safeStorage } = require('electron')); } catch { /* running outside Electron */ }
+function safeStorageAvailable() {
+  try { return !!safeStorage && safeStorage.isEncryptionAvailable(); } catch { return false; }
+}
 
 // ── Machine-unique key ────────────────────────────────────────────────────────
 
 function getMachineId() {
   try {
     if (process.platform === 'darwin') {
-      return execSync(
-        "ioreg -d2 -c IOPlatformExpertDevice | awk -F'\"' '/IOPlatformUUID/{print $(NF-1)}'",
-        { timeout: 3000 }
-      ).toString().trim();
+      const out = execFileSync('ioreg', ['-d2', '-c', 'IOPlatformExpertDevice'], { timeout: 3000 }).toString();
+      return out.match(/"IOPlatformUUID"\s*=\s*"([^"]+)"/)?.[1] || 'fallback';
     }
     if (process.platform === 'win32') {
-      const out = execSync('wmic csproduct get uuid', { timeout: 3000 }).toString();
+      const out = execFileSync('wmic', ['csproduct', 'get', 'uuid'], { timeout: 3000 }).toString();
       return out.match(/[0-9A-F-]{36}/i)?.[0] || 'fallback';
     }
     // Linux
@@ -78,7 +82,15 @@ class CredentialStore {
   _load() {
     try {
       if (fs.existsSync(this._path)) {
-        this._data = JSON.parse(decrypt(fs.readFileSync(this._path, 'utf8')));
+        const raw = fs.readFileSync(this._path, 'utf8');
+        if (raw.trimStart().startsWith('{')) {
+          // Legacy v1 file (key derived from machine ID, which any local process
+          // can recompute). Read it once, then re-save under the OS keychain.
+          this._data = JSON.parse(decrypt(raw));
+          if (safeStorageAvailable()) this._save();
+        } else {
+          this._data = JSON.parse(safeStorage.decryptString(Buffer.from(raw, 'base64')));
+        }
       }
     } catch (e) {
       console.warn('[store] Could not decrypt credentials (first run or key change):', e.message);
@@ -88,7 +100,14 @@ class CredentialStore {
 
   _save() {
     try {
-      fs.writeFileSync(this._path, encrypt(JSON.stringify(this._data)));
+      const json = JSON.stringify(this._data);
+      if (safeStorageAvailable()) {
+        // macOS Keychain / Windows DPAPI / Linux libsecret
+        fs.writeFileSync(this._path, safeStorage.encryptString(json).toString('base64'), { mode: 0o600 });
+      } else {
+        console.warn('[store] OS keychain unavailable - using legacy machine-ID encryption');
+        fs.writeFileSync(this._path, encrypt(json), { mode: 0o600 });
+      }
     } catch (e) {
       console.error('[store] Save error:', e.message);
     }
