@@ -68,10 +68,14 @@ exposed over HTTP:
     {
       "id": "enrich-scan-velocity",
       "kind": "velocity",        // velocity (N events/window from one ip) |
-                                 // fanout   (N distinct hosts from one ip/window)
+                                 // fanout   (N distinct values from one ip/window)
+      "over": "http.path",       // fanout only: field breadth is measured over —
+                                 //   host (default) | http.path | http.method | any event key
       "when": "artex-enrich/",   // optional gate: only count events whose
       "when_field": "http.user-agent",
-      "when_match": "prefix",    //   when_field matches `when`
+      "when_match": "prefix",    //   when_field matches `when`.
+                                 // Omit `when` entirely for a model-agnostic rule
+                                 //   that fires without the attacker self-identifying.
       "window_s": 60,
       "threshold": 10,
       "severity": "high",

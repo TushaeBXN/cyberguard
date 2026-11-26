@@ -1,0 +1,104 @@
+{
+  "id": "autonomous-ai-operator",
+  "name": "Autonomous AI operator (model-agnostic)",
+  "family": "autonomous-ai-pentest",
+  "summary": "A model-agnostic profile for any LLM-driven autonomous attacker — ARTEX, a local abliterated/fine-tuned security model (GLM/DeepSeek/Qwen/Kerrigan-class) with shell and recon tooling, or a hand-rolled agent loop. It deliberately avoids depending on the attacker identifying itself: an operator can edit every User-Agent and rename every binary, but cannot easily hide machine-speed behavior, the breadth of touching many assets at once, or the clumsy tells of common tooling. These rules target what the model cannot change away. Static-string indicators here are LOW severity by design — they are hints to corroborate, never attribution. The behavioral rules are the real detections. Absence of all of them is not safety; a slow, jittered, single-target operator will stay under every threshold, which is why segmentation, egress control and honeytokens (outside this engine) remain the backstop.",
+  "attack": ["T1595", "T1595.002", "T1046", "T1083", "T1110", "T1190"],
+  "references": [
+    "https://attack.mitre.org/tactics/TA0043/",
+    "https://www.anthropic.com/research/glm-5-3-and-the-spread-of-advanced-cyber-capabilities"
+  ],
+  "indicators": [
+    {
+      "id": "known-scanner-ua",
+      "title": "Known offensive-tool User-Agent",
+      "kind": "http.user-agent",
+      "match": "regex",
+      "value": "(?i)(sqlmap|nikto|nmap|masscan|hydra|gobuster|feroxbuster|dirbuster|wpscan|nuclei|zgrab|httpx)",
+      "severity": "low",
+      "attack": ["T1595.002"],
+      "source": "common pentest tooling defaults",
+      "caveat": "Default UA of common tools an agent may shell out to. Trivially changed with a flag, and sometimes set by legitimate internal scanners — a hint only, never attribution. The behavioral rules below are what matter."
+    },
+    {
+      "id": "sensitive-path-probe",
+      "title": "Probe for a commonly-targeted sensitive path",
+      "kind": "http.path",
+      "match": "regex",
+      "value": "(?i)(/\\.env|/\\.git/|/wp-login|/wp-admin|/phpmyadmin|/\\.aws/|/actuator|/server-status|/\\.ssh/|/config\\.json)",
+      "severity": "low",
+      "attack": ["T1595.003", "T1083"],
+      "source": "common web-recon wordlists",
+      "caveat": "A single hit to one of these is background internet noise. Only meaningful when it correlates with the recon-path-fanout behavior below (one source sweeping many such paths)."
+    },
+    {
+      "id": "automation-client-ua",
+      "title": "Raw automation HTTP client User-Agent",
+      "kind": "http.user-agent",
+      "match": "regex",
+      "value": "(?i)^(python-requests|curl|go-http-client|axios|node-fetch|aiohttp|libwww-perl|okhttp)/",
+      "severity": "low",
+      "attack": ["T1595"],
+      "source": "default HTTP client libraries",
+      "caveat": "Agents and scripts often forget to set a browser UA. Extremely high false-positive rate on its own (health checks, legitimate API clients, monitoring). Use only as weak corroboration for a behavioral hit."
+    }
+  ],
+  "behaviors": [
+    {
+      "id": "request-velocity",
+      "title": "Machine-speed request burst from one source",
+      "kind": "velocity",
+      "window_s": 60,
+      "threshold": 30,
+      "severity": "medium",
+      "attack": ["T1595"],
+      "source": "behavioral — no attacker self-ID required",
+      "caveat": "A burst of requests from one source in a minute, regardless of UA. Catches an agent that changed its User-Agent but not its speed. Tune the threshold to your real traffic; a busy shared NAT/proxy egress can exceed it legitimately."
+    },
+    {
+      "id": "recon-path-fanout",
+      "title": "Recon breadth — one source, many distinct paths",
+      "kind": "fanout",
+      "over": "http.path",
+      "window_s": 120,
+      "threshold": 15,
+      "severity": "high",
+      "attack": ["T1595.003", "T1083"],
+      "source": "behavioral — no attacker self-ID required",
+      "caveat": "One source touching many DISTINCT paths in a short window: directory/endpoint enumeration, the signature move of an autonomous recon pass. Breadth, not volume, is the tell — this fires even if each path is hit only once. A crawler or vuln scanner you authorized will also trip it; allowlist it."
+    },
+    {
+      "id": "host-fanout",
+      "title": "Lateral breadth — one source, many distinct hosts",
+      "kind": "fanout",
+      "over": "host",
+      "window_s": 300,
+      "threshold": 10,
+      "severity": "high",
+      "attack": ["T1046"],
+      "source": "behavioral — no attacker self-ID required",
+      "caveat": "One source reaching many distinct internal hosts: network service discovery / early lateral movement. Expected from your own vuln scanners and asset-inventory tooling, so allowlist those sources before enabling in production."
+    },
+    {
+      "id": "auth-bruteforce-velocity",
+      "title": "Repeated auth attempts against a login path",
+      "kind": "velocity",
+      "when": "login",
+      "when_field": "http.path",
+      "when_match": "substring",
+      "window_s": 60,
+      "threshold": 8,
+      "severity": "high",
+      "attack": ["T1110"],
+      "source": "behavioral — no attacker self-ID required",
+      "caveat": "Many requests to a login/auth path from one source in a minute. A real bypass test on the Practice Range will trip this — that is the point: if it did not fire, you have a detection gap to close. Adjust the 'login' token to match your app's auth route."
+    }
+  ],
+  "response": [
+    "Corroborate before escalating: a behavioral hit (fan-out / velocity) plus any one low-severity indicator is a stronger signal than either alone. A lone low indicator is noise.",
+    "Scope by breadth, not by first hit: use the fan-out match's source to enumerate every path and host that source touched, because an autonomous operator works wide, not deep-then-stop.",
+    "Check egress: an autonomous attack that got in still has to send data out. Correlate the source (or any host it reached) with outbound flow anomalies — new destinations, large or encoded transfers, DNS tunneling.",
+    "Contain at the identity and segment layer: rotate credentials reachable from the touched assets (assume T1110 on any login the auth rule flagged), and confirm segmentation held so one foothold did not become ten.",
+    "Allowlist your own tools first: your authorized scanners, monitors and crawlers will trip the behavioral rules. Maintain a source allowlist so real alerts are not buried, and never relax a threshold to silence your own range practice — write the allowlist entry instead."
+  ]
+}

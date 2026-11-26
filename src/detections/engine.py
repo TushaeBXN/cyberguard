@@ -215,7 +215,18 @@ class Pack:
                             attacker_ip=ip, ts=now,
                         ))
                 elif kind == "fanout":
-                    count = self._state.fanout(beh["id"], ip, host, window, now)
+                    # Breadth across distinct values of `over` (default: host).
+                    # `over: http.path` catches recon breadth from a source that
+                    # never self-identifies; `over: http.method`, a port field,
+                    # or any raw event key also work.
+                    over = beh.get("over", "host")
+                    if over in _HTTP_FIELD:
+                        item = str(event.get(_HTTP_FIELD[over], ""))
+                    elif over == "host":
+                        item = host
+                    else:
+                        item = str(event.get(over, ""))
+                    count = self._state.fanout(beh["id"], ip, item, window, now)
                     if count >= threshold:
                         matches.append(Match(
                             threat=tid, threat_name=tname, rule_id=beh["id"],
@@ -291,6 +302,16 @@ def selftest() -> int:
     m = pack.scan_http({"ip": "1.2.3.4", "payload": "8787", "host": "a"})
     check("host-only port indicator not alerted from traffic",
           not any(x.rule_id == "server-listen-port" for x in m))
+
+    # 6. model-agnostic path fan-out fires without any attacker self-ID
+    if any(t["id"] == "autonomous-ai-operator" for t in pack.threats):
+        fired = False
+        for i in range(16):
+            ms = pack.scan_http({"ip": "203.0.113.5", "user_agent": "Mozilla/5.0",
+                                 "path": f"/probe/{i}", "host": "app", "ts": time.time()})
+            if any(x.rule_id == "recon-path-fanout" for x in ms):
+                fired = True
+        check("recon-path-fanout fired on an unidentified source", fired)
 
     print(f"\n{len(pack.rules())} rules across {len(pack.threats)} threat profile(s).")
     print("SELFTEST:", "OK" if failures == 0 else f"{failures} FAILURE(S)")
