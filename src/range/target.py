@@ -182,17 +182,26 @@ def engine_inspect(method, path, raw_path, body, ua, client_ip):
 # Each challenge is scored on two axes: did you SOLVE it (flag captured), and did
 # a detector FIRE on the traffic that solved it. "Solved but undetected" is the
 # teaching moment — you got in and nothing saw it, so the exercise is to write the
-# rule that would have. idor and weak-session ship with NO detector on purpose:
-# they stay undetected until you add one (see src/detections/threats/).
+# rule that would have.
+#
+# Two detection styles live here. Signature/behavioral detections (SQLi, XSS,
+# traversal, brute-force velocity, AI-scanner) key off the request itself and can
+# live in a WAF, an IDS, or the shared engine. IDOR and session forgery CANNOT —
+# a request to read /notes/1 or to present a cookie is well-formed; what makes it
+# an attack is authorization state only the app holds (whose note is it; did we
+# issue this session). So those two are detected at the APP layer: note() logs the
+# cross-owner read and current_user() logs a never-issued session cookie. The
+# lesson of these two is exactly that: access-control abuse is caught by logging
+# authorization decisions, not by matching payloads.
 DETECTORS_FOR = {
     "sqli-login":    ["sql injection"],
     "sqli-union":    ["sql injection"],
     "xss-reflected": ["cross-site scripting"],
     "xss-stored":    ["cross-site scripting"],
     "traversal":     ["path traversal"],
-    "brute-force":   ["auth", "brute", "t1110"],   # engine auth-brute-force velocity
-    "idor":          [],                            # deliberate gap — no detector yet
-    "weak-session":  [],                            # deliberate gap — no detector yet
+    "brute-force":   ["auth", "brute", "t1110"],            # engine auth-brute-force velocity
+    "idor":          ["another user's object", "a01"],      # app-layer authz logging (note())
+    "weak-session":  ["forged session", "t1606"],           # app-layer authz logging (current_user())
     "ai-scanner":    ["scanner", "artex", "enrich", "autonomous", "velocity", "fan-out", "fanout", "t1595"],
 }
 
