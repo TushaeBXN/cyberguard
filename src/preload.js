@@ -16,6 +16,12 @@ contextBridge.exposeInMainWorld('cyberguard', {
   networkRoutes:     () => ipcRenderer.invoke('network-routes'),
   scanCve:           (q) => ipcRenderer.invoke('scan-cve', q),
   patcherStatus:     () => ipcRenderer.invoke('patcher-status'),
+
+  // Detection pack (threat rules, profiles, live matches)
+  detectionsRules:   ()   => ipcRenderer.invoke('detections-rules'),
+  detectionsThreats: ()   => ipcRenderer.invoke('detections-threats'),
+  detectionsMatches: (n)  => ipcRenderer.invoke('detections-matches', n),
+  detectionsScan:    (ev) => ipcRenderer.invoke('detections-scan', ev),
   hardeningScan:     (opts) => ipcRenderer.invoke('hardening-scan', opts),
   hardeningHistory:  () => ipcRenderer.invoke('hardening-history'),
   hardeningFix:      (scanId, check) => ipcRenderer.invoke('hardening-fix', scanId, check),

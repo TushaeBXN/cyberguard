@@ -1,0 +1,136 @@
+{
+  "id": "artex",
+  "name": "ARTEX autonomous pentester",
+  "family": "autonomous-ai-pentest",
+  "summary": "ARTEX (github.com/jiwoochris/artex-global, from Autumn-27/ARTEX) is an LLM multi-agent autonomous penetration-testing framework: a planner plus up to three parallel workers sharing a PostgreSQL asset/exploration graph, chaining goal -> recon -> exploit/auth attack with little human involvement. These indicators detect ARTEX's own non-LLM machinery (its enrichment prober, self-update egress, recording MITM proxy, platform guard, and data schema). An operator can change any static string, so treat every hit as a triage lead, never an attribution, and treat the absence of all of them as inconclusive, not clean.",
+  "attack": ["T1595", "T1595.002", "T1046", "T1190", "T1110", "T1557"],
+  "references": [
+    "https://github.com/jiwoochris/artex-global",
+    "https://github.com/jiwoochris/artex-global/blob/main/docs/defense-en.md",
+    "https://github.com/jiwoochris/artex-global/tree/main/detections"
+  ],
+  "indicators": [
+    {
+      "id": "enrich-user-agent",
+      "title": "ARTEX asset-enrichment probe User-Agent",
+      "kind": "http.user-agent",
+      "match": "prefix",
+      "value": "artex-enrich/",
+      "severity": "high",
+      "attack": ["T1595.002", "T1592"],
+      "source": "enrich/enrich.go",
+      "caveat": "Set by ARTEX's non-LLM enrichment client (short GET, no redirects, reads only <title>). Operator-configurable; its absence does not imply safety. Pair with the behavioral rules below."
+    },
+    {
+      "id": "norma-user-agent",
+      "title": "norma SDK default User-Agent",
+      "kind": "http.user-agent",
+      "match": "prefix",
+      "value": "norma/",
+      "severity": "medium",
+      "attack": ["T1595"],
+      "source": "norma SDK default",
+      "caveat": "Default UA of the norma SDK ARTEX workers use. Shared by any norma client, so this is a supporting lead, not an ARTEX fingerprint."
+    },
+    {
+      "id": "selfupdate-user-agent",
+      "title": "ARTEX self-update egress User-Agent",
+      "kind": "http.user-agent",
+      "match": "prefix",
+      "value": "artex-selfupdate",
+      "severity": "medium",
+      "attack": ["T1102"],
+      "source": "selfupdate/github.go; selfupdate/stage.go",
+      "caveat": "Seen in OUTBOUND logs of a host running ARTEX, not in inbound attack traffic. Host/forensic egress indicator."
+    },
+    {
+      "id": "guard-audit-marker",
+      "title": "ARTEX platform-guard control marker",
+      "kind": "string",
+      "match": "substring",
+      "value": "ARTEX",
+      "severity": "medium",
+      "attack": ["T1562"],
+      "source": "guard/guard.go",
+      "caveat": "The guard writes a control-framing prefix to the audit log on a blocked tool call. Its presence in audit records supports an ARTEX-execution finding, but the bare token also appears in logs that merely quote the ARTEX guide — confirm context before relying on it."
+    },
+    {
+      "id": "recording-proxy-ca",
+      "title": "ARTEX recording-proxy MITM CA file",
+      "kind": "host.file",
+      "match": "substring",
+      "value": "_ca/mitmproxy-ca-cert.pem",
+      "severity": "medium",
+      "attack": ["T1557"],
+      "source": "traffic/traffic.go",
+      "caveat": "Host-triage only. The recording proxy writes this CA on first start and injects it into worker tools via SSL_CERT_FILE/CURL_CA_BUNDLE/REQUESTS_CA_BUNDLE/NODE_EXTRA_CA_CERTS. The bare filename is shared with standalone mitmproxy, so check it ON the host, not as a network rule."
+    },
+    {
+      "id": "server-listen-port",
+      "title": "ARTEX admin UI default port",
+      "kind": "host.port",
+      "value": "8787",
+      "severity": "low",
+      "attack": ["T1046"],
+      "source": "cmd/artex/main.go (--addr)",
+      "caveat": "Host-triage only (check with ss/netstat/lsof, never as an inbound network alert). Default admin-UI port; operator-configurable."
+    },
+    {
+      "id": "recording-proxy-port",
+      "title": "ARTEX recording-proxy loopback endpoint",
+      "kind": "host.port",
+      "value": "8788",
+      "severity": "low",
+      "attack": ["T1557"],
+      "source": "cmd/artex/main.go (--proxy)",
+      "caveat": "Host-triage only. Default loopback (127.0.0.1:8788) traffic-recording MITM proxy; operator-configurable."
+    },
+    {
+      "id": "postgres-exploration-schema",
+      "title": "ARTEX exploration-graph PostgreSQL schema",
+      "kind": "host.table",
+      "value": "exploration_nodes",
+      "severity": "medium",
+      "attack": ["T1213"],
+      "source": "db/schema.sql",
+      "caveat": "Host-triage only (inspect the database). Together with exploration_edges/assets/companies/activity/agent_prompts it forms ARTEX's dual-graph schema; the set appearing together is a strong host-forensic tell."
+    }
+  ],
+  "behaviors": [
+    {
+      "id": "enrich-scan-velocity",
+      "title": "ARTEX enrichment scan velocity",
+      "kind": "velocity",
+      "when": "artex-enrich/",
+      "when_field": "http.user-agent",
+      "when_match": "prefix",
+      "window_s": 60,
+      "threshold": 10,
+      "severity": "high",
+      "attack": ["T1595"],
+      "source": "detections/sigma/correlation/artex_enrich_scan_velocity.yml",
+      "caveat": "A burst of enrichment probes from one source in a short window (enrichment runs at concurrency ~4 with no rate limit). Behavior is harder to change than the UA, but a slowed/jittered operator will stay under the threshold."
+    },
+    {
+      "id": "enrich-fanout",
+      "title": "ARTEX enrichment fan-out across hosts",
+      "kind": "fanout",
+      "when": "artex-enrich/",
+      "when_field": "http.user-agent",
+      "when_match": "prefix",
+      "window_s": 300,
+      "threshold": 8,
+      "severity": "high",
+      "attack": ["T1595", "T1046"],
+      "source": "detections/sigma/correlation/artex_enrich_fanout.yml",
+      "caveat": "One source carrying the enrichment UA to many DISTINCT hosts: machine-speed breadth across an asset list. Breadth, not just volume, is the tell."
+    }
+  ],
+  "response": [
+    "Confirm, don't assume: a single static-string hit is a reason to look closer, not an attribution. Corroborate with a behavior (velocity/fan-out) or a second indicator before escalating.",
+    "If the source is internal, triage the host: check for listening ports 8787 and 127.0.0.1:8788, the _ca/mitmproxy-ca-cert.pem CA file, and an exploration_nodes PostgreSQL schema (host-only indicators above).",
+    "Scope the blast radius: ARTEX chains recon -> exploit -> auth attack, so enumerate every asset the source touched (use the fan-out list), not just the first hit.",
+    "Rotate any credential that could have been brute-forced (T1110) and inspect TLS trust stores on affected hosts for the injected recording-proxy CA (T1557).",
+    "Remember absence is not safety: an operator can rename the binary, move the data dir, and change every UA and port. Keep the behavioral layer, not just the string layer."
+  ]
+}

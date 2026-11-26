@@ -458,6 +458,12 @@ ipcMain.handle('network-routes',   async () => { try { return await kerrigan.get
 ipcMain.handle('scan-cve',         async (_, q) => { try { return await kerrigan.get(`/scan/cve?q=${encodeURIComponent(q)}`); } catch(e) { return {error:e.message}; }});
 ipcMain.handle('patcher-status',   async () => { try { return await kerrigan.get('/patcher/status'); } catch(e) { return {error:e.message}; }});
 
+// Detection pack (src/detections/) — threat rules, profiles, and live matches.
+ipcMain.handle('detections-rules',   async ()      => { try { return await kerrigan.get('/detections/rules'); } catch(e) { return {error:e.message}; }});
+ipcMain.handle('detections-threats', async ()      => { try { return await kerrigan.get('/detections/threats'); } catch(e) { return {error:e.message}; }});
+ipcMain.handle('detections-matches', async (_, n)  => { try { return await kerrigan.get(`/detections/matches?limit=${n||50}`); } catch(e) { return {error:e.message}; }});
+ipcMain.handle('detections-scan',    async (_, ev) => { try { return await kerrigan.post('/detections/scan', ev || {}); } catch(e) { return {error:e.message}; }});
+
 // System hardening (src/hardening). Scans and fixes need the app header, so only this app can start them.
 const HARDENING_HDR = { 'X-CyberGuard-Client': 'electron' };
 ipcMain.handle('hardening-scan',    async (_, opts = {}) => { try { return await kerrigan.post('/hardening/scan', opts, HARDENING_HDR); } catch(e) { return {error:e.message}; }});

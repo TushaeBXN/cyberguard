@@ -260,6 +260,37 @@ async def _ssh_honeypot(host="0.0.0.0", port=2222):
 _web_rate: dict = {}   # ip → list[float] — timestamps of last 60 s (async, no lock needed)
 _ARTEX_UAS = ("artex-enrich/", "norma/", "artex-selfupdate")
 
+# ── Detection pack ────────────────────────────────────────────────────────────
+# Data-driven threat detection (src/detections/). Loaded once; matched against
+# every honeypot hit. Degrades to a no-op if the package is unavailable so the
+# server still starts.
+try:
+    from detections.engine import load_pack as _load_pack
+    _detpack = _load_pack(Path(__file__).parent / "detections" / "threats")
+    print(f"[detections] loaded {len(_detpack.rules())} rules "
+          f"across {len(_detpack.threats)} threat profile(s)", flush=True)
+except Exception as e:
+    _detpack = None
+    print(f"[detections] disabled: {e}")
+
+from collections import deque
+_det_matches: deque = deque(maxlen=200)  # most-recent live matches, newest last
+
+
+def _run_detections(event: dict):
+    """Match one observed event against the pack and record any hits. Never
+    raises into the honeypot hot path."""
+    if not _detpack:
+        return []
+    try:
+        hits = _detpack.scan_http(event)
+    except Exception as e:  # pragma: no cover - defensive
+        print(f"[detections] scan error: {e}")
+        return []
+    for m in hits:
+        _det_matches.append(m.as_dict())
+    return hits
+
 async def _web_honeypot(host="0.0.0.0", port=8080):
     async def handle(reader, writer):
         peer = writer.get_extra_info("peername") or ("unknown", 0)
@@ -279,7 +310,23 @@ async def _web_honeypot(host="0.0.0.0", port=8080):
 
         # ARTEX/norma scanner detection via User-Agent
         ua_line = next((l for l in payload.split("\n") if l.lower().startswith("user-agent:")), "")
+        ua = ua_line.split(":", 1)[1].strip() if ":" in ua_line else ""
+        request_path = first_line.split(" ")[1] if len(first_line.split(" ")) > 1 else ""
+        method = first_line.split(" ")[0] if first_line else ""
         is_artex = any(m in ua_line for m in _ARTEX_UAS)
+
+        # Detection pack: match this hit against every loaded threat profile. The
+        # engine owns the behavioral windows (velocity/fan-out), so its matches
+        # supersede the hand-rolled rate counter below for threat attribution.
+        det_hits = _run_detections({
+            "ip": ip, "user_agent": ua, "path": request_path, "method": method,
+            "payload": payload, "host": "honeypot:web",
+        })
+        for m in det_hits:
+            print(f"[detections] {m.severity.upper()} {m.threat}/{m.rule_id} "
+                  f"({','.join(m.attack)}) from {ip}")
+            _log_honeypot(f"detect_{m.threat}", ip, p,
+                          f"[{m.severity}] {m.title} ({m.rule_id}; {','.join(m.attack)})")
 
         # Rate tracking — flag bursts regardless of UA
         now = time.time()
@@ -288,7 +335,9 @@ async def _web_honeypot(host="0.0.0.0", port=8080):
         _web_rate[ip].append(now)
         rate = len(_web_rate[ip])
 
-        if is_artex:
+        if det_hits:
+            pass  # already logged above with ATT&CK attribution
+        elif is_artex:
             detail = f"ARTEX/norma scanner — {ua_line.strip()[:100]}"
             print(f"[Honeypot-Web] {ip}:{p} ARTEX — {ua_line.strip()[:80]}")
             _log_honeypot("web_artex", ip, p, detail)
@@ -869,6 +918,41 @@ async def db_sessions(limit: int = 10):
         return {"sessions": rows}
     except Exception as e:
         return {"sessions": [], "error": str(e)}
+
+
+# ── Detection pack API ──────────────────────────────────────────────────────
+
+@app.get("/detections/rules")
+async def detections_rules():
+    """Every loaded rule, for the IDS/IPS panel."""
+    if not _detpack:
+        return {"rules": [], "error": "detection pack unavailable"}
+    return {"rules": _detpack.rules()}
+
+@app.get("/detections/threats")
+async def detections_threats():
+    """One summary per adversary, with its response playbook and references."""
+    if not _detpack:
+        return {"threats": [], "error": "detection pack unavailable"}
+    return {"threats": _detpack.threat_summary()}
+
+@app.get("/detections/matches")
+async def detections_matches(limit: int = 50):
+    """The most recent live matches (newest first)."""
+    items = list(_det_matches)[-max(1, min(limit, 200)):]
+    items.reverse()
+    return {"matches": items}
+
+@app.post("/detections/scan")
+async def detections_scan(request: Request):
+    """Match a single event supplied by the caller — lets the Practice Range (or
+    a test) feed traffic through the same engine the honeypot uses."""
+    if not _detpack:
+        return JSONResponse({"error": "detection pack unavailable"}, status_code=503)
+    body = await request.json()
+    event = {k: body.get(k, "") for k in ("ip", "user_agent", "path", "method", "payload", "host")}
+    hits = _run_detections(event)
+    return {"matches": [m.as_dict() for m in hits]}
 
 
 if __name__ == "__main__":
