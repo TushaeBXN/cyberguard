@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld('cyberguard', {
   getThreatHistory:   (limit) => ipcRenderer.invoke('get-threat-history', limit),
   clearThreatHistory: ()      => ipcRenderer.invoke('clear-threat-history'),
   blocklistStats:     ()      => ipcRenderer.invoke('blocklist-stats'),
+  netalertxStatus:    ()      => ipcRenderer.invoke('netalertx-status'),
   blocklistCheck:     (ip)    => ipcRenderer.invoke('blocklist-check', ip),
   firewallBlocked:    ()      => ipcRenderer.invoke('firewall-blocked'),
   firewallUnblock:    (ip)    => ipcRenderer.invoke('firewall-unblock', ip),

@@ -4,17 +4,28 @@ const { app, BrowserWindow, ipcMain, Menu, shell, dialog, session, screen } = re
 const { execFileSync } = require('child_process');
 const path    = require('path');
 const fs      = require('fs');
+
+// The Kerrigan server reads .env itself; the Electron side only needs the
+// NETALERTX_* and ABUSEIPDB_* settings, so load just those (real env wins).
+try {
+  for (const line of fs.readFileSync(path.join(__dirname, '..', '.env'), 'utf8').split('\n')) {
+    const m = line.match(/^\s*((?:NETALERTX|ABUSEIPDB)_[A-Z_]+)\s*=\s*(.*?)\s*$/);
+    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
+  }
+} catch { /* no .env — fine */ }
 const si      = require('systeminformation');
 const store   = require('./store');
 const feeds   = require('./feeds');
 const kerrigan = require('./kerrigan-bridge');
 const range    = require('./range');
 const blocklist = require('./blocklist');
+const feedIngester = require('./threat-intel/feed-ingester');
 
 // Real monitors
 const connMonitor = require('./monitors/connections');
 const authMonitor = require('./monitors/auth');
 const portMonitor = require('./monitors/ports');
+const netalertx   = require('./monitors/netalertx');
 
 // Real scanners
 const ipScanner   = require('./scanners/ip-reputation');
@@ -251,25 +262,28 @@ async function runMonitors() {
     if (now > exp) recentThreatKeys.delete(k);
   }
 
-  for (const t of allThreats) {
-    const key = `${t.type}|${t.source}`;
-    if (recentThreatKeys.has(key)) continue;
-    recentThreatKeys.set(key, now + THREAT_DEDUP_MS);
+  for (const t of allThreats) emitThreat(t, now);
+}
 
-    threatCount++;
-    const event = {
-      id:        Date.now() + Math.random(),
-      count:     threatCount,
-      type:      t.type,
-      severity:  t.severity,
-      source:    t.source,
-      detail:    t.detail || '',
-      blocked:   false,
-      timestamp: new Date().toISOString(),
-    };
-    mainWindow?.webContents.send('threat-detected', event);
-    logThreat(event);
-  }
+// Deduplicate, number, send to the UI and log one threat. Also used by the NetAlertX monitor.
+function emitThreat(t, now = Date.now()) {
+  const key = `${t.type}|${t.source}`;
+  if (recentThreatKeys.has(key)) return;
+  recentThreatKeys.set(key, now + THREAT_DEDUP_MS);
+
+  threatCount++;
+  const event = {
+    id:        Date.now() + Math.random(),
+    count:     threatCount,
+    type:      t.type,
+    severity:  t.severity,
+    source:    t.source,
+    detail:    t.detail || '',
+    blocked:   false,
+    timestamp: new Date().toISOString(),
+  };
+  mainWindow?.webContents.send('threat-detected', event);
+  logThreat(event);
 }
 
 // ── Threat history (append-only JSONL in userData, capped) ───────────────────
@@ -498,6 +512,7 @@ ipcMain.handle('refresh-feeds', async () => { await refreshFeeds(); return cache
 ipcMain.handle('get-threat-history', (_, limit) => readThreatHistory(limit));
 ipcMain.handle('clear-threat-history', () => { try { fs.writeFileSync(threatLogPath, ''); } catch {} return true; });
 ipcMain.handle('blocklist-stats', () => blocklist.stats());
+ipcMain.handle('netalertx-status', () => netalertx.status());
 ipcMain.handle('blocklist-check', (_, ip) => blocklist.check(String(ip || '')));
 
 // ── IPC: Credentials ─────────────────────────────────────────────────────────
@@ -687,6 +702,8 @@ app.whenReady().then(() => {
   hardenSession();
   store.init(app.getPath('userData'));
   blocklist.init(app.getPath('userData'));
+  feedIngester.init(app.getPath('userData'), store, blocklist);
+  netalertx.start(t => emitThreat(t));
   threatLogPath = path.join(app.getPath('userData'), 'threat-history.jsonl');
   kerrigan.start();
   createWindow();
@@ -706,7 +723,7 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
-app.on('will-quit', () => { range.stop(); });
+app.on('will-quit', () => { range.stop(); netalertx.stop(); });
 
 app.on('activate', () => {
   if (BrowserWindow.getAllWindows().length === 0) createWindow();
