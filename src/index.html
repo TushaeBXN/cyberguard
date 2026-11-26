@@ -1475,6 +1475,7 @@ function ThreatIntelView() {
 function PracticeRangeView() {
   const [status, setStatus] = useState({ running: false });
   const [events, setEvents] = useState([]);
+  const [board,  setBoard]  = useState(null);
   const [busy,   setBusy]   = useState(false);
   const [hints,  setHints]  = useState({});
 
@@ -1483,6 +1484,7 @@ function PracticeRangeView() {
     const s = await cg.rangeStatus();
     setStatus(s || { running: false });
     if (s && s.running && cg.rangeLog) setEvents(((await cg.rangeLog()) || {}).events || []);
+    if (s && s.running && cg.rangeScoreboard) setBoard(await cg.rangeScoreboard());
   };
 
   useEffect(() => {
@@ -1500,6 +1502,9 @@ function PracticeRangeView() {
   const open  = p => cg.openUrl && cg.openUrl(status.url + p);
   const clock = t => new Date(t * 1000).toLocaleTimeString();
   const challenges = status.challenges || [];
+
+  const verdictClass = c => c==='green'?'bg-green-100 text-green-800':c==='yellow'?'bg-yellow-100 text-yellow-800':c==='red'?'bg-red-100 text-red-800':'bg-gray-100 text-gray-700';
+  const scoreColor   = n => n>=80?'text-green-600':n>=50?'text-yellow-600':'text-red-600';
 
   return (
     <div className="space-y-6">
@@ -1554,6 +1559,43 @@ function PracticeRangeView() {
                   className="px-3 py-2 bg-white border border-gray-200 text-gray-700 rounded-lg text-xs flex-shrink-0 hover:bg-gray-100">
                   {hints[c.id] ? 'Hide hint' : 'Hint'}
                 </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {status.running && board && board.challenges && (
+        <div className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="text-lg font-bold text-gray-900">Scoreboard — defense grade</h3>
+            <div className="text-right">
+              <div className={`text-2xl font-bold leading-none ${scoreColor(board.defense_score)}`}>{board.defense_score}%</div>
+              <div className="text-xs text-gray-400 mt-1">{board.caught} of {board.solved} solved were caught</div>
+            </div>
+          </div>
+          <div className="text-xs text-gray-400 mb-3">
+            Every challenge is scored twice: did you <b>solve</b> it, and did a detector <b>catch</b> you.
+            A red <span className="font-mono">undetected breach</span> is the lesson — you got in and nothing saw it, so write the rule that would have.
+            {board.engine === false && <span className="text-orange-600"> Engine offline — only signature detectors are scoring.</span>}
+          </div>
+          <div className="space-y-2">
+            {board.challenges.map(c => (
+              <div key={c.id} className="flex items-center gap-3 p-3 bg-gray-50 rounded-lg">
+                <span className={`px-2 py-0.5 text-xs rounded-full flex-shrink-0 w-36 text-center ${verdictClass(c.color)}`}>
+                  {c.verdict}
+                </span>
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-medium text-gray-900">{c.title}</div>
+                  <div className="flex items-center gap-2 mt-1 text-xs text-gray-400">
+                    <span>{c.category}</span><span>{c.ref}</span>
+                    {!c.has_detector && <span className="text-orange-500">no detector yet</span>}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 flex-shrink-0 text-xs">
+                  <span className={`px-2 py-0.5 rounded-full ${c.solved?'bg-blue-100 text-blue-700':'bg-gray-100 text-gray-500'}`}>{c.solved?'solved':'unsolved'}</span>
+                  <span className={`px-2 py-0.5 rounded-full ${c.detected?'bg-purple-100 text-purple-700':'bg-gray-100 text-gray-500'}`}>{c.detected?'detected':'unseen'}</span>
+                </div>
               </div>
             ))}
           </div>
