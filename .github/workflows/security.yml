@@ -57,13 +57,13 @@ jobs:
         language: [javascript-typescript, python]
     steps:
       - uses: actions/checkout@v4
-      - uses: github/codeql-action/init@v3
+      - uses: github/codeql-action/init@v4
         with:
           languages: '${{ matrix.language }}'
           config-file: ./.github/codeql/codeql-config.yml
       # Code scanning isn't enabled on this private repo (it needs GitHub Code
       # Security), so keep the SARIF here instead of uploading it.
-      - uses: github/codeql-action/analyze@v3
+      - uses: github/codeql-action/analyze@v4
         with:
           upload: never
           output: sarif-results

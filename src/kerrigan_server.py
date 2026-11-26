@@ -715,7 +715,8 @@ async def chat(request: Request):
             resp = _ollama.chat(model=active_model, messages=messages)
             reply = resp["message"]["content"]
         except Exception as e:
-            reply = f"[Ollama error: {e}. Is Ollama running with {active_model}?]"
+            print(f"[Ollama] chat error: {e}", flush=True)
+            reply = f"[Ollama error. Is Ollama running with {active_model}? Details are in the server log.]"
 
     # Screen the model's answer too — gate() blocks or annotates unsafe output.
     if _overmind and reply:
@@ -1099,8 +1100,9 @@ async def honeypot_counts():
             "subnets_blocked": len(_blocked_subnets),
         }
     except Exception as e:
+        print(f"[DB] honeypot counts error: {e}", flush=True)
         return {"ssh": 0, "web": 0, "database": 0, "ftp": 0, "smtp": 0, "rdp": 0,
-                "total": 0, "recent": [], "error": str(e)}
+                "total": 0, "recent": [], "error": "honeypot database unavailable"}
     finally:
         conn.close()
 

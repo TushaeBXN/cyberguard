@@ -17,7 +17,11 @@
 
     function _showError(msg) {
       var el = document.getElementById('root');
-      if (el) el.innerHTML = '<div style="padding:24px;font-family:monospace;font-size:13px;background:#1e1e2e;color:#f38ba8;margin:16px;border-radius:8px;white-space:pre-wrap">' + msg + '</div>';
+      if (!el) return;
+      var box = document.createElement('div');
+      box.style.cssText = 'padding:24px;font-family:monospace;font-size:13px;background:#1e1e2e;color:#f38ba8;margin:16px;border-radius:8px;white-space:pre-wrap';
+      box.textContent = String(msg);
+      el.replaceChildren(box);
     }
     window.onerror = function(msg, src, line, col) { _showError('ERROR: ' + msg + '\n  at ' + src + ':' + line + ':' + col); };
     window.addEventListener('unhandledrejection', function(e) { _showError('ASYNC ERROR: ' + e.reason); });
