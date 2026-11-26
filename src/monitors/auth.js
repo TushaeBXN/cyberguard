@@ -11,7 +11,8 @@
 
 'use strict';
 
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
+const QUIET = (timeout) => ({ timeout, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 16 * 1024 * 1024 });
 const fs  = require('fs');
 const os  = require('os');
 
@@ -25,9 +26,10 @@ const BRUTE_FORCE_THRESHOLD = 5;
 function fetchMac() {
   try {
     // SSH daemon failures — no special permissions needed for user-space log
-    const raw = execSync(
-      `log show --predicate 'process == "sshd" AND (eventMessage CONTAINS "Failed" OR eventMessage CONTAINS "Invalid user" OR eventMessage CONTAINS "authentication failure")' --last ${LOOKBACK_MINUTES}m --style syslog 2>/dev/null`,
-      { timeout: 12000 }
+    const predicate = 'process == "sshd" AND (eventMessage CONTAINS "Failed" OR eventMessage CONTAINS "Invalid user" OR eventMessage CONTAINS "authentication failure")';
+    const raw = execFileSync('log',
+      ['show', '--predicate', predicate, '--last', `${LOOKBACK_MINUTES}m`, '--style', 'syslog'],
+      QUIET(12000)
     ).toString();
 
     return parseUnixAuthLog(raw, 'macOS-sshd');
@@ -44,7 +46,7 @@ function fetchLinux() {
     if (!fs.existsSync(f)) continue;
     try {
       // Read last 500 lines (avoids huge log reads)
-      const raw = execSync(`tail -500 "${f}" 2>/dev/null`, { timeout: 5000 }).toString();
+      const raw = execFileSync('tail', ['-n', '500', f], QUIET(5000)).toString();
       return parseUnixAuthLog(raw, 'syslog');
     } catch { /* try next */ }
   }
@@ -66,7 +68,7 @@ function fetchWindows() {
       }
     `.trim();
 
-    const raw = execSync(`powershell -NoProfile -Command "${ps}"`, { timeout: 15000 }).toString();
+    const raw = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], QUIET(15000)).toString();
     const failures = [];
     for (const line of raw.split('\n')) {
       const parts = line.trim().split('|');

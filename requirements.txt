@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+ollama
+openai
+mysql-connector-python
+python-dotenv
+requests

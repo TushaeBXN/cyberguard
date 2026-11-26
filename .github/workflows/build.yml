@@ -7,17 +7,22 @@ on:
       - 'v*'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
+    permissions:
+      contents: write   # needed to attach release assets
     strategy:
       matrix:
         include:
           - os: macos-latest
             artifact: '*.dmg'
-            script: dist:mac
+            script: release:mac
           - os: windows-latest
             artifact: '*.exe'
-            script: dist:win
+            script: release:win
 
     runs-on: ${{ matrix.os }}
 
@@ -32,7 +37,7 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Build & publish to GitHub Releases
         env:

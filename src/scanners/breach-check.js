@@ -17,6 +17,17 @@
 const https  = require('https');
 const crypto = require('crypto');
 
+// HIBP descriptions contain HTML. Reduce to plain text: drop tags, decode the
+// few entities HIBP uses, then remove any stray angle brackets left behind.
+function stripHtml(html) {
+  return String(html || '')
+    .replace(/<[^>]*>?/g, '')
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
+    .replace(/[<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 // ── HTTP helper ───────────────────────────────────────────────────────────────
 
 function get(hostname, path_, headers = {}) {
@@ -87,7 +98,7 @@ async function checkEmail(email, apiKey) {
       domain:      b.Domain,
       breachDate:  b.BreachDate,
       dataClasses: b.DataClasses || [],
-      description: (b.Description || '').replace(/<[^>]+>/g, '').slice(0, 300),
+      description: stripHtml(b.Description).slice(0, 300),
       isVerified:  b.IsVerified,
       isSensitive: b.IsSensitive,
     }));

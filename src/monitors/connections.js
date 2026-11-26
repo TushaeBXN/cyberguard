@@ -12,7 +12,8 @@
 
 'use strict';
 
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
+const QUIET = { timeout: 8000, stdio: ['ignore', 'pipe', 'ignore'] };
 const os = require('os');
 
 // ── Known-suspicious destination ports ───────────────────────────────────────
@@ -102,11 +103,11 @@ function getConnections() {
   try {
     let raw = '';
     if (process.platform === 'win32') {
-      raw = execSync('netstat -ano', { timeout: 8000 }).toString();
+      raw = execFileSync('netstat', ['-ano'], QUIET).toString();
       return parseNetstat(raw);
     } else {
       // macOS / Linux: lsof gives process names which is more useful
-      raw = execSync('lsof -i -n -P -sTCP:ESTABLISHED 2>/dev/null', { timeout: 8000 }).toString();
+      raw = execFileSync('lsof', ['-i', '-n', '-P', '-sTCP:ESTABLISHED'], QUIET).toString();
       return parseLsof(raw);
     }
   } catch {

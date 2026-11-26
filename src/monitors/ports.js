@@ -12,7 +12,8 @@
 
 'use strict';
 
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
+const QUIET = { timeout: 8000, stdio: ['ignore', 'pipe', 'ignore'] };
 
 // ── Port categorisation ───────────────────────────────────────────────────────
 
@@ -80,10 +81,10 @@ function parseNetstatListening(raw) {
 function getListeningPorts() {
   try {
     if (process.platform === 'win32') {
-      const raw = execSync('netstat -ano 2>nul', { timeout: 8000 }).toString();
+      const raw = execFileSync('netstat', ['-ano'], QUIET).toString();
       return parseNetstatListening(raw);
     } else {
-      const raw = execSync('lsof -i -n -P -sTCP:LISTEN 2>/dev/null', { timeout: 8000 }).toString();
+      const raw = execFileSync('lsof', ['-i', '-n', '-P', '-sTCP:LISTEN'], QUIET).toString();
       return parseLsofListening(raw);
     }
   } catch {

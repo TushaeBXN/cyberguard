@@ -8,8 +8,27 @@ A standalone Electron desktop app that combines real-time system monitoring, AI-
 
 ## What It Does
 
-| Module | Capability |
-|---|---|
+The sidebar is grouped by what you're doing:
+
+| Group | Page | What it does |
+|---|---|---|
+| Overview | **Dashboard** | Security score, urgent threats, next step, grouped detections, service health and quick checks |
+| | **Threat Intel** | CISA KEV, recent critical NVD CVEs with EPSS scores, and security news in one feed |
+| Protect | **Hardening** | Full scan of exposed ports, SSH, insecure services, updates, firewall and FileVault, plus instant quick checks; Kerrigan explains each issue; one-click fixes after confirmation; scheduled re-scans; Markdown report export |
+| | **IDS / IPS** | Detections, honeypot events, protection status, pf block list with unblock, and the detection-pack rules with live matches |
+| | **Lookup** | Check an IP (local blocklist + AbuseIPDB/VirusTotal), URL, file hash, email breach or password breach |
+| Investigate | **Connections** | Live network connections with process attribution; destinations on the C2/malware blocklist raise a threat |
+| | **Network Map** | Device discovery and open port mapping |
+| | **Forensics** | Live process inspector with kill (confirmed) |
+| | **CVE & Hunt** | NVD CVE search and Kerrigan's AI threat hunt over a folder |
+| Test | **Pen Testing** | Port scan, HTTP headers, TLS and SSH audits (limited to `CYBERGUARD_ALLOWED_TARGETS`) |
+| | **Practice Range** | Deliberately vulnerable local web app with challenges and a detection scoreboard |
+| | **Crypto Audit** | PQC key status, certificates, weak password detection |
+| AI | **AI Assistant** | Chat with Kerrigan about *this* machine using live telemetry |
+| | **Auto-Patcher** | Training data, crash and session counts, and the opt-in background fuzzer |
+| | **Settings** | API keys (Keychain), server feature status, updates, threat-history reset |
+
+---|---|
 | **Dashboard** | Live CPU, RAM, Net I/O, threat count, security check status |
 | **Threat Intel** | CISA KEV, recent critical NVD CVEs with EPSS scores, and security news in one feed |
 | **AI Assistant** | Chat with Kerrigan AI — answers questions about *your actual machine* using live telemetry |
@@ -110,8 +129,8 @@ Create a `.env` file in the project root:
 ```env
 DB_HOST=127.0.0.1
 DB_PORT=3306
-DB_USER=root
-DB_PASS=your_mysql_password
+DB_USER=cyberguard
+DB_PASS=change_me_long_random
 DB_NAME=kerrigan_db
 ```
 
@@ -140,7 +159,7 @@ cd ~/CyberGuardAI && python3 src/kerrigan_server.py
 
 # Terminal 3 — SSH tunnel to Azure VM (keeps honeypot DB connected)
 # Note: Azure sshd requires GatewayPorts yes in /etc/ssh/sshd_config (already configured)
-ssh -i ~/Desktop/cyberguard-honeypot_key.pem -R 3306:localhost:3306 -N azureuser@52.188.227.95
+ssh -i ~/Desktop/<your-key>.pem -R 3306:localhost:3306 -N azureuser@<YOUR_VM_IP>
 
 # Terminal 4 — CyberGuard AI Electron app
 cd ~/CyberGuardAI && npm start
@@ -149,11 +168,13 @@ cd ~/CyberGuardAI && npm start
 **Azure VM honeypot** (separate SSH session — keeps internet-facing honeypots running):
 
 ```bash
-ssh -i ~/Desktop/cyberguard-honeypot_key.pem azureuser@52.188.227.95
+ssh -i ~/Desktop/<your-key>.pem azureuser@<YOUR_VM_IP>
 python3 ~/honeypot.py
 ```
 
-The Azure VM (`52.188.227.95`) runs honeypots exposed to the open internet on ports 2222 (SSH), 8080 (Web), and 3307 (fake MySQL). Hits tunnel back to `kerrigan_db` on the local machine via reverse SSH port forwarding, appear live in the IDS/IPS panel, and trigger toast notifications in the app.
+The Azure VM (`<YOUR_VM_IP>`) runs honeypots exposed to the open internet on ports 2222 (SSH), 8080 (Web), and 3307 (fake MySQL). Hits tunnel back to `kerrigan_db` on the local machine via reverse SSH port forwarding, appear live in the IDS/IPS panel, and trigger toast notifications in the app.
+
+Honeypots listen on `127.0.0.1` by default. On the VM (and only there), set `HONEYPOT_BIND=0.0.0.0` in its `.env` so they accept outside connections.
 
 That's it. The app launches, starts all monitors, connects to Kerrigan, and begins real-time analysis automatically.
 
@@ -208,9 +229,27 @@ How it stays safe:
 - **Fixes run one at a time, after you confirm**, and the admin password goes to the macOS (or polkit) dialog, never to CyberGuard.
 - **SSH changes are tested before they apply.** The config is backed up to `*.cyberguard.bak`, checked with `sshd -t`, and restored if sshd rejects it.
 - Each fix re-runs its check to confirm it worked. History is kept in `~/.cyberguard/hardening.db`.
-- Scan and fix requests must carry an app-only header, so a web page in your browser can't trigger them on `localhost:7432`.
+- Like every Kerrigan endpoint, scan and fix require the per-launch API token, so a web page in your browser or another program can't trigger them on `localhost:7432`.
 
 Tests: `python3 tests/test_hardening.py`
+
+---
+
+## Optional features (off by default)
+
+Everything that changes your firewall, sends data out, or burns CPU is opt-in. Set these in `.env` and restart; **Settings → Server features** shows what is on.
+
+| Setting | What it turns on |
+|---|---|
+| `HONEYPOT_BIND=0.0.0.0` | Honeypots accept outside connections. Only on an isolated VM. |
+| `HONEYPOT_EXTRA=1` | FTP (2121), SMTP (2525) and RDP (3389) honeypots, on the same bind address. |
+| `CYBERGUARD_AUTOBLOCK=1` | Blocks honeypot attackers in macOS `pf`, plus a `/24` after 3 distinct attackers (`CYBERGUARD_SUBNET_THRESHOLD`, 0 to disable). Needs `sudo bash setup_pf.sh` once. Loopback, private, link-local and CGNAT addresses are never blocked; add more with `CYBERGUARD_NEVER_BLOCK`. |
+| `ALERT_EMAIL` + `RESEND_API_KEY` | Email (via Resend) on the first hit from each new attacker IP. |
+| `CYBERGUARD_FUZZER=1` | Kerrigan's EvolutionaryLoop fuzzer in the background (compiles and runs generated harnesses non-stop). |
+
+`setup_pf.sh` installs a root-owned helper (`/usr/local/libexec/cyberguard-pf`) that only accepts `add`/`delete` of a public IPv4 address or range (/16 or narrower) and `show`, a sudoers rule for that helper only, and a pf table appended after Apple's anchors (with a backup and a `pfctl -n` check). `sudo bash setup_pf.sh uninstall` removes it.
+
+The IP blocklist (bitwire-it/ipblocklist, refreshed every 2 h, cached for offline use) is licensed CC BY-NC-SA 4.0 — non-commercial use only.
 
 ---
 

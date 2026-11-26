@@ -1,13 +1,15 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, Menu, shell, dialog } = require('electron');
-const { execSync } = require('child_process');
+const { app, BrowserWindow, ipcMain, Menu, shell, dialog, session, screen } = require('electron');
+const { execFileSync } = require('child_process');
 const path    = require('path');
+const fs      = require('fs');
 const si      = require('systeminformation');
 const store   = require('./store');
 const feeds   = require('./feeds');
 const kerrigan = require('./kerrigan-bridge');
 const range    = require('./range');
+const blocklist = require('./blocklist');
 
 // Real monitors
 const connMonitor = require('./monitors/connections');
@@ -32,12 +34,69 @@ let cachedFeeds = [];
 const recentThreatKeys = new Map(); // key → expiry timestamp
 const THREAT_DEDUP_MS  = 5 * 60 * 1000; // 5 minutes
 
+// ── Hardening helpers ─────────────────────────────────────────────────────────
+
+/** Only http(s) URLs may be handed to the OS; blocks file:, smb:, custom schemes. */
+function openExternalSafe(url) {
+  try {
+    const u = new URL(String(url));
+    if (u.protocol === 'https:' || u.protocol === 'http:') return shell.openExternal(u.toString());
+  } catch { /* fall through */ }
+  console.warn('[security] Blocked openExternal for', String(url).slice(0, 100));
+}
+
+// NOTE: 'unsafe-inline'/'unsafe-eval' are still needed because the UI compiles JSX
+// in the browser (Babel standalone) and Tailwind runs at runtime. Bundling with
+// Vite lets you drop both - see README "Security roadmap". Everything else is locked.
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: https://flagcdn.com",
+  "connect-src 'self' https://ipapi.co",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-src 'none'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+function hardenSession() {
+  const ses = session.defaultSession;
+  ses.webRequest.onHeadersReceived((details, cb) => {
+    cb({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [CSP] } });
+  });
+  ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false)); // no camera/mic/geolocation/etc.
+}
+
 // ── Window ────────────────────────────────────────────────────────────────────
 
+// ── Window position/size persistence ─────────────────────────────────────────
+const windowStatePath = () => path.join(app.getPath('userData'), 'window-state.json');
+
+function loadWindowState() {
+  try {
+    const s = JSON.parse(fs.readFileSync(windowStatePath(), 'utf8'));
+    // Ignore a saved position on a display that's no longer connected.
+    const visible = screen.getAllDisplays().some(d =>
+      s.x >= d.bounds.x && s.x < d.bounds.x + d.bounds.width &&
+      s.y >= d.bounds.y && s.y < d.bounds.y + d.bounds.height);
+    return visible ? s : null;
+  } catch { return null; }
+}
+
+function saveWindowState(win) {
+  if (!win || win.isMaximized() || win.isMinimized()) return;
+  try { fs.writeFileSync(windowStatePath(), JSON.stringify(win.getBounds())); } catch { /* non-fatal */ }
+}
+
 function createWindow() {
+  const saved = loadWindowState();
   mainWindow = new BrowserWindow({
-    width:    1200,
-    height:   780,
+    width:    saved?.width  ?? 1280,
+    height:   saved?.height ?? 820,
+    x:        saved?.x,
+    y:        saved?.y,
     minWidth: 1000,
     minHeight: 680,
     titleBarStyle: 'hiddenInset',
@@ -48,10 +107,27 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
     },
   });
 
+  // The UI is a local file; it never needs to open windows or navigate away.
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    openExternalSafe(url);
+    return { action: 'deny' };
+  });
+  mainWindow.webContents.on('will-navigate', (e, url) => {
+    if (!url.startsWith('file://')) { e.preventDefault(); openExternalSafe(url); }
+  });
+  mainWindow.webContents.on('will-attach-webview', (e) => e.preventDefault());
+
   mainWindow.loadFile(path.join(__dirname, 'index.html'));
+
+  const persist = () => saveWindowState(mainWindow);
+  mainWindow.on('moved', persist);
+  mainWindow.on('resized', persist);
 
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
@@ -149,9 +225,23 @@ async function runMonitors() {
   }
   mainWindow?.webContents.send('ports-update', portResult.ports);
 
+  // Live destinations on the C2/malware blocklist
+  const blocklistThreats = [];
+  for (const c of connResult.connections) {
+    const hit = blocklist.check(c.dstIp);
+    if (!hit.listed) continue;
+    blocklistThreats.push({
+      type:     'Blocklisted Destination',
+      severity: hit.lists.includes('outbound') ? 'critical' : 'high',
+      source:   c.dstIp,
+      detail:   `${c.process} (PID ${c.pid}) → ${c.dstIp}:${c.dstPort} is on the ${hit.lists.join(' + ')} blocklist`,
+    });
+  }
+
   // Emit deduplicated threat events
   const allThreats = [
     ...connResult.threats,
+    ...blocklistThreats,
     ...authResult.threats,
     ...portResult.threats,
   ];
@@ -167,7 +257,7 @@ async function runMonitors() {
     recentThreatKeys.set(key, now + THREAT_DEDUP_MS);
 
     threatCount++;
-    mainWindow?.webContents.send('threat-detected', {
+    const event = {
       id:        Date.now() + Math.random(),
       count:     threatCount,
       type:      t.type,
@@ -176,8 +266,37 @@ async function runMonitors() {
       detail:    t.detail || '',
       blocked:   false,
       timestamp: new Date().toISOString(),
-    });
+    };
+    mainWindow?.webContents.send('threat-detected', event);
+    logThreat(event);
   }
+}
+
+// ── Threat history (append-only JSONL in userData, capped) ───────────────────
+let threatLogPath = null;
+const THREAT_LOG_MAX_BYTES = 2 * 1024 * 1024;
+const THREAT_LOG_KEEP      = 2000;
+
+function readThreatLines() {
+  try { return fs.readFileSync(threatLogPath, 'utf8').split('\n').filter(Boolean); }
+  catch { return []; }
+}
+
+function logThreat(event) {
+  if (!threatLogPath) return;
+  try {
+    fs.appendFileSync(threatLogPath, JSON.stringify(event) + '\n', { mode: 0o600 });
+    if (fs.statSync(threatLogPath).size > THREAT_LOG_MAX_BYTES) {
+      fs.writeFileSync(threatLogPath, readThreatLines().slice(-THREAT_LOG_KEEP).join('\n') + '\n', { mode: 0o600 });
+    }
+  } catch { /* non-fatal */ }
+}
+
+function readThreatHistory(limit = 200) {
+  const n = Math.min(Math.max(parseInt(limit, 10) || 200, 1), THREAT_LOG_KEEP);
+  return readThreatLines().slice(-n)
+    .map(l => { try { return JSON.parse(l); } catch { return null; } })
+    .filter(Boolean).reverse();
 }
 
 // ── Intelligence feeds ────────────────────────────────────────────────────────
@@ -219,44 +338,45 @@ ipcMain.handle('get-system-stats', async () => {
 // ── IPC: Security checks ──────────────────────────────────────────────────────
 
 ipcMain.handle('get-security-checks', () => {
-  const run = cmd => {
-    try { return execSync(cmd, { timeout: 5000 }).toString().trim(); }
+  const run = (file, args = []) => {
+    try { return execFileSync(file, args, { timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim(); }
     catch { return ''; }
   };
+  const ps = script => run('powershell', ['-NoProfile', '-NonInteractive', '-Command', script]);
   const checks = [];
 
   if (process.platform === 'darwin') {
-    const fw = run('/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null');
+    const fw = run('/usr/libexec/ApplicationFirewall/socketfilterfw', ['--getglobalstate']);
     checks.push({ id: 'firewall', name: 'Firewall', icon: 'firewall',
       status: fw.includes('enabled') ? 'pass' : 'fail',
       detail: fw.includes('enabled') ? 'Enabled — blocking unsolicited connections' : 'Disabled — your Mac is exposed to the network',
       fix: 'System Settings → Network → Firewall' });
 
-    const fv = run('fdesetup status 2>/dev/null');
+    const fv = run('fdesetup', ['status']);
     checks.push({ id: 'filevault', name: 'FileVault Encryption', icon: 'lock',
       status: fv.includes('On') ? 'pass' : 'warn',
       detail: fv.includes('On') ? 'Disk encryption is active' : 'Disk is unencrypted — data is readable if the device is lost',
       fix: 'System Settings → Privacy & Security → FileVault' });
 
-    const sip = run('csrutil status 2>/dev/null');
+    const sip = run('csrutil', ['status']);
     checks.push({ id: 'sip', name: 'System Integrity Protection', icon: 'shield',
       status: sip.includes('enabled') ? 'pass' : 'warn',
       detail: sip.includes('enabled') ? 'SIP is protecting system files' : 'SIP is disabled — system files are modifiable',
       fix: 'Re-enable from macOS Recovery (hold Power on Apple Silicon)' });
 
-    const gk = run('spctl --status 2>/dev/null');
+    const gk = run('spctl', ['--status']);
     checks.push({ id: 'gatekeeper', name: 'Gatekeeper', icon: 'gatekeeper',
       status: gk.includes('enabled') ? 'pass' : 'warn',
       detail: gk.includes('enabled') ? 'Only verified apps are allowed' : 'Unverified apps can run freely',
       fix: 'System Settings → Privacy & Security' });
 
-    const au = run('defaults read /Library/Preferences/com.apple.SoftwareUpdate AutomaticCheckEnabled 2>/dev/null');
+    const au = run('defaults', ['read', '/Library/Preferences/com.apple.SoftwareUpdate', 'AutomaticCheckEnabled']);
     checks.push({ id: 'updates', name: 'Automatic Updates', icon: 'refresh',
       status: au === '1' ? 'pass' : 'warn',
       detail: au === '1' ? 'macOS checks for security updates automatically' : 'Auto-updates are off — patches must be applied manually',
       fix: 'System Settings → General → Software Update' });
 
-    const sl = run('defaults read com.apple.screensaver idleTime 2>/dev/null');
+    const sl = run('defaults', ['read', 'com.apple.screensaver', 'idleTime']);
     const idle = parseInt(sl, 10) || 0;
     checks.push({ id: 'screenlock', name: 'Screen Lock', icon: 'screenlock',
       status: idle > 0 && idle <= 300 ? 'pass' : 'warn',
@@ -264,31 +384,31 @@ ipcMain.handle('get-security-checks', () => {
       fix: 'System Settings → Lock Screen' });
 
   } else if (process.platform === 'win32') {
-    const fwStatus = run('powershell -NoProfile -Command "Get-NetFirewallProfile | Select-Object -ExpandProperty Enabled" 2>nul');
+    const fwStatus = ps('Get-NetFirewallProfile | Select-Object -ExpandProperty Enabled');
     checks.push({ id: 'firewall', name: 'Windows Firewall', icon: 'firewall',
       status: fwStatus.includes('True') ? 'pass' : 'fail',
       detail: fwStatus.includes('True') ? 'Windows Firewall is active' : 'Firewall is OFF — enable it immediately',
       fix: 'Windows Security → Firewall & network protection' });
 
-    const defStatus = run('powershell -NoProfile -Command "(Get-MpComputerStatus).RealTimeProtectionEnabled" 2>nul');
+    const defStatus = ps('(Get-MpComputerStatus).RealTimeProtectionEnabled');
     checks.push({ id: 'defender', name: 'Windows Defender', icon: 'shield',
       status: defStatus.trim() === 'True' ? 'pass' : 'fail',
       detail: defStatus.trim() === 'True' ? 'Real-time protection is active' : 'Defender real-time protection is OFF',
       fix: 'Windows Security → Virus & threat protection' });
 
-    const uacStatus = run('powershell -NoProfile -Command "(Get-ItemProperty HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System).EnableLUA" 2>nul');
+    const uacStatus = ps('(Get-ItemProperty HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System).EnableLUA');
     checks.push({ id: 'uac', name: 'User Account Control', icon: 'lock',
       status: uacStatus.trim() === '1' ? 'pass' : 'warn',
       detail: uacStatus.trim() === '1' ? 'UAC is enabled' : 'UAC is disabled — malware can escalate privileges silently',
       fix: 'Control Panel → User Accounts → Change UAC settings' });
 
-    const auStatus = run('powershell -NoProfile -Command "(Get-Service wuauserv).Status" 2>nul');
+    const auStatus = ps('(Get-Service wuauserv).Status');
     checks.push({ id: 'updates', name: 'Windows Update Service', icon: 'refresh',
       status: auStatus.includes('Running') ? 'pass' : 'warn',
       detail: auStatus.includes('Running') ? 'Windows Update service is running' : 'Windows Update service is stopped',
       fix: 'Services → Windows Update → Start' });
 
-    const bitlocker = run('powershell -NoProfile -Command "manage-bde -status C: 2>nul | Select-String \'Protection Status\'" 2>nul');
+    const bitlocker = ps("manage-bde -status C: | Select-String 'Protection Status'");
     checks.push({ id: 'bitlocker', name: 'BitLocker Encryption', icon: 'lock',
       status: bitlocker.includes('Protection On') ? 'pass' : 'warn',
       detail: bitlocker.includes('Protection On') ? 'Drive C: is encrypted with BitLocker' : 'Drive C: is not encrypted',
@@ -302,7 +422,7 @@ ipcMain.handle('get-security-checks', () => {
 
 ipcMain.handle('get-network-devices', () => {
   try {
-    const raw = execSync('arp -a 2>/dev/null', { timeout: 5000 }).toString();
+    const raw = execFileSync('arp', ['-a'], { timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).toString();
     return raw.split('\n')
       .filter(l => l.includes('at') && !l.includes('incomplete') && !l.includes('(0.0.0.0)'))
       .map(l => {
@@ -331,6 +451,23 @@ ipcMain.handle('get-processes', async () => {
 });
 
 ipcMain.handle('kill-process', async (_, pid) => {
+  // Validate in the main process: a compromised renderer must not be able to
+  // kill arbitrary processes silently.
+  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid) {
+    return { ok: false, error: 'Refusing to kill that PID' };
+  }
+  let name = 'unknown';
+  try {
+    name = process.platform === 'win32'
+      ? 'PID ' + pid
+      : execFileSync('ps', ['-p', String(pid), '-o', 'comm='], { timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() || 'unknown';
+  } catch { return { ok: false, error: 'Process not found' }; }
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'warning', buttons: ['Cancel', 'Terminate'], defaultId: 0, cancelId: 0,
+    message: `Terminate ${name} (PID ${pid})?`,
+    detail: 'This sends SIGTERM. Unsaved work in that process may be lost.',
+  });
+  if (response !== 1) return { ok: false, error: 'Cancelled' };
   try {
     process.kill(pid, 'SIGTERM');
     return { ok: true };
@@ -355,6 +492,13 @@ ipcMain.handle('get-ports', () => {
 
 ipcMain.handle('get-feeds', () => cachedFeeds);
 ipcMain.handle('refresh-feeds', async () => { await refreshFeeds(); return cachedFeeds; });
+
+// ── IPC: Threat history & blocklist ──────────────────────────────────────────
+
+ipcMain.handle('get-threat-history', (_, limit) => readThreatHistory(limit));
+ipcMain.handle('clear-threat-history', () => { try { fs.writeFileSync(threatLogPath, ''); } catch {} return true; });
+ipcMain.handle('blocklist-stats', () => blocklist.stats());
+ipcMain.handle('blocklist-check', (_, ip) => blocklist.check(String(ip || '')));
 
 // ── IPC: Credentials ─────────────────────────────────────────────────────────
 
@@ -396,10 +540,21 @@ ipcMain.handle('cred-test', async (_, service) => {
 // ── IPC: Scanners ─────────────────────────────────────────────────────────────
 
 ipcMain.handle('scan-ip', async (_, ip) => {
-  return ipScanner.checkIP(ip, {
+  const result = await ipScanner.checkIP(ip, {
     abuseipdb:  store.get('abuseipdb'),
     virustotal: store.get('virustotal'),
   });
+  // Local blocklist needs no API key. Not being listed proves nothing, so it
+  // only ever raises the verdict.
+  const hit = blocklist.check(ip);
+  result.blocklist = hit;
+  if (hit.listed) {
+    result.results = [...(result.results || []),
+      { source: 'Local blocklist', ip, lists: hit.lists, verdict: 'malicious' }];
+    result.verdict = 'malicious';
+    result.summary = `${ip} is on the local ${hit.lists.join(' & ')} blocklist. ${result.summary || ''}`.trim();
+  }
+  return result;
 });
 
 ipcMain.handle('scan-url', async (_, url) => {
@@ -430,14 +585,7 @@ ipcMain.handle('check-password-breach', async (_, password) => {
 // ── IPC: App info ─────────────────────────────────────────────────────────────
 
 ipcMain.handle('get-version', () => app.getVersion());
-ipcMain.handle('open-url', (_, url) => {
-  // Feed links come from third-party RSS — only ever hand web URLs to the OS.
-  let parsed;
-  try { parsed = new URL(String(url)); } catch { return false; }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-  shell.openExternal(parsed.toString());
-  return true;
-});
+ipcMain.handle('open-url', (_, url) => openExternalSafe(url));
 
 // ── IPC: Practice Range (local, deliberately vulnerable target) ──────────────
 
@@ -452,12 +600,17 @@ ipcMain.handle('range-scoreboard', () => range.scoreboard());
 // ── Real security tool IPC ────────────────────────────────────────────────────
 ipcMain.handle('pentest-headers',  async (_, url) => { try { return await kerrigan.get(`/pentest/headers?url=${encodeURIComponent(url)}`); } catch(e) { return {error:e.message}; }});
 ipcMain.handle('pentest-portscan', async (_, target, ports) => { try { return await kerrigan.post('/pentest/portscan', {target, ports}); } catch(e) { return {error:e.message}; }});
-ipcMain.handle('pentest-ssl',      async (_, host, port) => { try { return await kerrigan.get(`/pentest/ssl?host=${host}&port=${port}`); } catch(e) { return {error:e.message}; }});
+ipcMain.handle('pentest-ssl',      async (_, host, port) => { try { return await kerrigan.get(`/pentest/ssl?host=${encodeURIComponent(host)}&port=${encodeURIComponent(parseInt(port, 10) || 443)}`); } catch(e) { return {error:e.message}; }});
 ipcMain.handle('pentest-ssh',      async () => { try { return await kerrigan.get('/pentest/ssh-audit'); } catch(e) { return {error:e.message}; }});
 ipcMain.handle('network-arp',      async () => { try { return await kerrigan.get('/network/arp'); } catch(e) { return {error:e.message}; }});
 ipcMain.handle('network-routes',   async () => { try { return await kerrigan.get('/network/routes'); } catch(e) { return {error:e.message}; }});
 ipcMain.handle('scan-cve',         async (_, q) => { try { return await kerrigan.get(`/scan/cve?q=${encodeURIComponent(q)}`); } catch(e) { return {error:e.message}; }});
 ipcMain.handle('patcher-status',   async () => { try { return await kerrigan.get('/patcher/status'); } catch(e) { return {error:e.message}; }});
+ipcMain.handle('firewall-blocked', async () => { try { return await kerrigan.get('/firewall/blocked'); } catch(e) { return {error:e.message}; }});
+ipcMain.handle('firewall-unblock', async (_, ip) => {
+  if (!/^[0-9.]+(\/[0-9]{1,2})?$/.test(String(ip))) return { error: 'invalid address' };
+  try { return await kerrigan.del(`/firewall/blocked/${encodeURIComponent(ip)}`); } catch(e) { return {error:e.message}; }
+});
 
 // Detection pack (src/detections/) — threat rules, profiles, and live matches.
 ipcMain.handle('detections-rules',   async ()      => { try { return await kerrigan.get('/detections/rules'); } catch(e) { return {error:e.message}; }});
@@ -465,11 +618,10 @@ ipcMain.handle('detections-threats', async ()      => { try { return await kerri
 ipcMain.handle('detections-matches', async (_, n)  => { try { return await kerrigan.get(`/detections/matches?limit=${n||50}`); } catch(e) { return {error:e.message}; }});
 ipcMain.handle('detections-scan',    async (_, ev) => { try { return await kerrigan.post('/detections/scan', ev || {}); } catch(e) { return {error:e.message}; }});
 
-// System hardening (src/hardening). Scans and fixes need the app header, so only this app can start them.
-const HARDENING_HDR = { 'X-CyberGuard-Client': 'electron' };
-ipcMain.handle('hardening-scan',    async (_, opts = {}) => { try { return await kerrigan.post('/hardening/scan', opts, HARDENING_HDR); } catch(e) { return {error:e.message}; }});
+// System hardening (src/hardening). The bridge's per-launch token authenticates these calls.
+ipcMain.handle('hardening-scan',    async (_, opts = {}) => { try { return await kerrigan.post('/hardening/scan', opts); } catch(e) { return {error:e.message}; }});
 ipcMain.handle('hardening-history', async ()             => { try { return await kerrigan.get('/hardening/history'); } catch(e) { return {error:e.message}; }});
-ipcMain.handle('hardening-fix',     async (_, scanId, check) => { try { return await kerrigan.post('/hardening/fix', {scan_id: scanId, check}, HARDENING_HDR); } catch(e) { return {error:e.message}; }});
+ipcMain.handle('hardening-fix',     async (_, scanId, check) => { try { return await kerrigan.post('/hardening/fix', {scan_id: scanId, check}); } catch(e) { return {error:e.message}; }});
 
 ipcMain.handle('honeypot-counts', async () => {
   try { return await kerrigan.get('/honeypot/counts'); }
@@ -478,21 +630,21 @@ ipcMain.handle('honeypot-counts', async () => {
 
 ipcMain.handle('db-memories', async (_, limit = 20, offset = 0) => {
   try {
-    const r = await kerrigan.get(`/db/memories?limit=${limit}&offset=${offset}`);
+    const r = await kerrigan.get(`/db/memories?limit=${parseInt(limit, 10) || 20}&offset=${parseInt(offset, 10) || 0}`);
     return r;
   } catch (e) { return { memories: [], total: 0, error: e.message }; }
 });
 
 ipcMain.handle('db-crashes', async (_, limit = 20) => {
   try {
-    const r = await kerrigan.get(`/db/crashes?limit=${limit}`);
+    const r = await kerrigan.get(`/db/crashes?limit=${parseInt(limit, 10) || 20}`);
     return r;
   } catch (e) { return { crashes: [], error: e.message }; }
 });
 
 ipcMain.handle('db-sessions', async (_, limit = 10) => {
   try {
-    const r = await kerrigan.get(`/db/sessions?limit=${limit}`);
+    const r = await kerrigan.get(`/db/sessions?limit=${parseInt(limit, 10) || 20}`);
     return r;
   } catch (e) { return { sessions: [], error: e.message }; }
 });
@@ -502,21 +654,9 @@ ipcMain.handle('db-sessions', async (_, limit = 10) => {
 ipcMain.handle('kerrigan-chat',   async (_, message, history, system_context) => kerrigan.chat(message, history, system_context));
 ipcMain.handle('kerrigan-status', async ()                    => kerrigan.status());
 ipcMain.handle('kerrigan-hunt',   async (_, targetPath)       => {
-  const http = require('http');
-  return new Promise((resolve) => {
-    const body = JSON.stringify({ path: targetPath });
-    const req  = http.request({
-      hostname: '127.0.0.1', port: 7432, path: '/hunt',
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
-    }, (res) => {
-      let d = '';
-      res.on('data', c => d += c);
-      res.on('end', () => { try { resolve(JSON.parse(d)); } catch { resolve({ error: d }); } });
-    });
-    req.on('error', () => resolve({ error: 'Kerrigan offline' }));
-    req.write(body); req.end();
-  });
+  // Goes through the bridge so the per-launch API token is attached.
+  try { return await kerrigan.post('/hunt', { path: String(targetPath || '') }); }
+  catch { return { error: 'Kerrigan offline' }; }
 });
 ipcMain.handle('check-for-updates', () => {
   if (app.isPackaged) {
@@ -544,7 +684,10 @@ function fetchJSON(url, headers) {
 // ── App lifecycle ─────────────────────────────────────────────────────────────
 
 app.whenReady().then(() => {
+  hardenSession();
   store.init(app.getPath('userData'));
+  blocklist.init(app.getPath('userData'));
+  threatLogPath = path.join(app.getPath('userData'), 'threat-history.jsonl');
   kerrigan.start();
   createWindow();
 

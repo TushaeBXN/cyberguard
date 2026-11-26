@@ -39,6 +39,12 @@ contextBridge.exposeInMainWorld('cyberguard', {
   // Intelligence feeds
   getFeeds:     () => ipcRenderer.invoke('get-feeds'),
   refreshFeeds: () => ipcRenderer.invoke('refresh-feeds'),
+  getThreatHistory:   (limit) => ipcRenderer.invoke('get-threat-history', limit),
+  clearThreatHistory: ()      => ipcRenderer.invoke('clear-threat-history'),
+  blocklistStats:     ()      => ipcRenderer.invoke('blocklist-stats'),
+  blocklistCheck:     (ip)    => ipcRenderer.invoke('blocklist-check', ip),
+  firewallBlocked:    ()      => ipcRenderer.invoke('firewall-blocked'),
+  firewallUnblock:    (ip)    => ipcRenderer.invoke('firewall-unblock', ip),
 
   // Practice Range
   rangeStart:  () => ipcRenderer.invoke('range-start'),
