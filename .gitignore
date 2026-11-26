@@ -4,3 +4,9 @@ dist/
 .DS_Store
 *.log
 .env
+__pycache__/
+*.pyc
+.env.*
+!.env.example
+*.pem
+*.key
