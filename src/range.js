@@ -44,6 +44,11 @@ async function log() {
   catch { return { events: [] }; }
 }
 
+async function scoreboard() {
+  try { return await request('GET', '/__range/scoreboard'); }
+  catch { return { challenges: [], solved: 0, caught: 0, defense_score: 0 }; }
+}
+
 async function start() {
   if ((await status()).running) return status();
   lastError = '';
@@ -71,4 +76,4 @@ async function stop() {
   return { running: false, url: URL };
 }
 
-module.exports = { start, stop, status, log, URL };
+module.exports = { start, stop, status, log, scoreboard, URL };

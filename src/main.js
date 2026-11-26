@@ -445,6 +445,7 @@ ipcMain.handle('range-start',  () => range.start());
 ipcMain.handle('range-stop',   () => range.stop());
 ipcMain.handle('range-status', () => range.status());
 ipcMain.handle('range-log',    () => range.log());
+ipcMain.handle('range-scoreboard', () => range.scoreboard());
 
 // ── Kerrigan DB IPC ───────────────────────────────────────────────────────────
 

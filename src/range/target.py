@@ -24,10 +24,12 @@ import argparse
 import base64
 import html
 import json
+import os
 import posixpath
 import re
 import secrets
 import sqlite3
+import sys
 import threading
 import time
 from collections import deque
@@ -146,6 +148,85 @@ def inspect(method, raw_path, body):
         log_event("SQL injection attempt", "ATT&CK T1190", method, raw_path, "SQL metacharacters or keywords in input")
 
 
+# ── CyberGuard detection engine (optional live IDS over range traffic) ────────
+# The same rule pack that watches the honeypot (src/detections/) runs over range
+# traffic too, so its behavioral rules — auth-brute-force velocity, path fan-out —
+# show up in the detection log alongside the simple signature detectors above.
+# Optional: if the package is absent the range still runs on the standard library.
+try:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from detections.engine import load_pack as _cg_load_pack
+
+    _CG_PACK = _cg_load_pack(os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "detections", "threats"))
+except Exception:
+    _CG_PACK = None
+
+
+def engine_inspect(method, path, raw_path, body, ua, client_ip):
+    """Feed one request to the CyberGuard engine and log any matches."""
+    if _CG_PACK is None:
+        return
+    try:
+        for m in _CG_PACK.scan_http({
+            "ip": client_ip, "user_agent": ua, "path": path, "method": method,
+            "payload": raw_path + " " + body, "host": "range",
+        }):
+            log_event("[engine] " + m.title, (",".join(m.attack) or m.severity),
+                      method, path, "%s — %s" % (m.rule_id, m.caveat[:140]))
+    except Exception:
+        pass
+
+
+# ── Scoreboard (the defender's grade) ─────────────────────────────────────────
+# Each challenge is scored on two axes: did you SOLVE it (flag captured), and did
+# a detector FIRE on the traffic that solved it. "Solved but undetected" is the
+# teaching moment — you got in and nothing saw it, so the exercise is to write the
+# rule that would have. idor and weak-session ship with NO detector on purpose:
+# they stay undetected until you add one (see src/detections/threats/).
+DETECTORS_FOR = {
+    "sqli-login":    ["sql injection"],
+    "sqli-union":    ["sql injection"],
+    "xss-reflected": ["cross-site scripting"],
+    "xss-stored":    ["cross-site scripting"],
+    "traversal":     ["path traversal"],
+    "brute-force":   ["auth", "brute", "t1110"],   # engine auth-brute-force velocity
+    "idor":          [],                            # deliberate gap — no detector yet
+    "weak-session":  [],                            # deliberate gap — no detector yet
+    "ai-scanner":    ["scanner", "artex", "enrich", "autonomous", "velocity", "fan-out", "fanout", "t1595"],
+}
+
+
+def scoreboard():
+    with _lock:
+        solved = dict(_solved)
+        events = list(_events)
+    hay = [(" ".join((e.get("technique", ""), e.get("ref", ""), e.get("detail", ""))).lower())
+           for e in events]
+    rows, caught = [], 0
+    for c in CHALLENGES:
+        cid = c["id"]
+        subs = DETECTORS_FOR.get(cid, [])
+        detected = bool(subs) and any(any(s in h for s in subs) for h in hay)
+        is_solved = cid in solved
+        if is_solved and detected:
+            verdict, color = "caught", "green"
+            caught += 1
+        elif is_solved and not detected:
+            verdict, color = "undetected breach", "red"
+        elif detected:
+            verdict, color = "attempt detected", "yellow"
+        else:
+            verdict, color = "open", "grey"
+        rows.append({"id": cid, "title": c["title"], "category": c["category"], "ref": c["ref"],
+                     "solved": is_solved, "detected": detected, "has_detector": bool(subs),
+                     "verdict": verdict, "color": color})
+    n = len(solved)
+    return {"total": len(CHALLENGES), "solved": n, "caught": caught,
+            "defense_score": round(100 * caught / n) if n else 0,
+            "engine": _CG_PACK is not None, "challenges": rows}
+
+
 # ── Page helpers ──────────────────────────────────────────────────────────────
 
 NAV = [("/", "Home"), ("/products", "Products"), ("/search", "Search"), ("/guestbook", "Guestbook"),
@@ -256,6 +337,9 @@ class Handler(BaseHTTPRequestHandler):
             _artex_detected = True
             log_event("Autonomous AI scanner", "ATT&CK T1595.002", method, path, "UA: " + ua[:80])
 
+        # Run the same request through the CyberGuard detection engine.
+        engine_inspect(method, path, self.path, raw_body, ua, self.client_address[0])
+
         user = self.current_user()
 
         if path == "/":                 return self.home(user)
@@ -289,6 +373,8 @@ class Handler(BaseHTTPRequestHandler):
             with _lock:
                 events = list(_events)[::-1]
             return self.send({"events": events[:100]})
+        if path == "/__range/scoreboard":
+            return self.send(scoreboard())
         if path == "/__range/shutdown" and method == "POST":
             self.send({"ok": True})
             threading.Thread(target=self.server.shutdown, daemon=True).start()

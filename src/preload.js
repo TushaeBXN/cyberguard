@@ -45,6 +45,7 @@ contextBridge.exposeInMainWorld('cyberguard', {
   rangeStop:   () => ipcRenderer.invoke('range-stop'),
   rangeStatus: () => ipcRenderer.invoke('range-status'),
   rangeLog:    () => ipcRenderer.invoke('range-log'),
+  rangeScoreboard: () => ipcRenderer.invoke('range-scoreboard'),
 
   // Credentials (encrypted, local only)
   credGetMasked:  ()         => ipcRenderer.invoke('cred-get-masked'),
