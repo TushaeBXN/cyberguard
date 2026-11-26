@@ -1,0 +1,5 @@
+name: CyberGuard CodeQL config
+paths-ignore:
+  - src/vendor          # third-party bundles (React, Babel)
+  - src/range/target.py # Practice Range: deliberately vulnerable on purpose
+  - node_modules

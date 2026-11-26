@@ -13,6 +13,9 @@ permissions:
 jobs:
   secrets:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read   # gitleaks lists the PR's commits
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
@@ -46,12 +49,28 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read          # codeql-action reads the workflow run
       security-events: write
     strategy:
+      fail-fast: false
       matrix:
         language: [javascript-typescript, python]
     steps:
       - uses: actions/checkout@v4
       - uses: github/codeql-action/init@v3
-        with: { languages: '${{ matrix.language }}' }
+        with:
+          languages: '${{ matrix.language }}'
+          config-file: ./.github/codeql/codeql-config.yml
+      # Code scanning isn't enabled on this private repo (it needs GitHub Code
+      # Security), so keep the SARIF here instead of uploading it.
       - uses: github/codeql-action/analyze@v3
+        with:
+          upload: never
+          output: sarif-results
+      - name: Report findings
+        run: python3 .github/codeql/report.py sarif-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: codeql-${{ matrix.language }}
+          path: sarif-results
