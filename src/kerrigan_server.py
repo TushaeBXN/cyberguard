@@ -257,10 +257,15 @@ async def _ssh_honeypot(host="0.0.0.0", port=2222):
     except Exception as e:
         print(f"[Honeypot] SSH failed on {port}: {e}")
 
+_web_rate: dict = {}   # ip → list[float] — timestamps of last 60 s (async, no lock needed)
+_ARTEX_UAS = ("artex-enrich/", "norma/", "artex-selfupdate")
+
 async def _web_honeypot(host="0.0.0.0", port=8080):
     async def handle(reader, writer):
         peer = writer.get_extra_info("peername") or ("unknown", 0)
         ip, p = peer[0], peer[1]
+        payload = ""
+        first_line = ""
         try:
             data = await asyncio.wait_for(reader.read(2048), timeout=10)
             payload = data.decode("utf-8", errors="replace")
@@ -268,11 +273,32 @@ async def _web_honeypot(host="0.0.0.0", port=8080):
             writer.write(HTTP_TRAP)
             await writer.drain()
         except Exception:
-            first_line = ""
+            pass
         finally:
             writer.close()
-        print(f"[Honeypot-Web] {ip}:{p} — {first_line[:120]}")
-        _log_honeypot("web", ip, p, first_line)
+
+        # ARTEX/norma scanner detection via User-Agent
+        ua_line = next((l for l in payload.split("\n") if l.lower().startswith("user-agent:")), "")
+        is_artex = any(m in ua_line for m in _ARTEX_UAS)
+
+        # Rate tracking — flag bursts regardless of UA
+        now = time.time()
+        _web_rate.setdefault(ip, [])
+        _web_rate[ip] = [t for t in _web_rate[ip] if now - t < 60]
+        _web_rate[ip].append(now)
+        rate = len(_web_rate[ip])
+
+        if is_artex:
+            detail = f"ARTEX/norma scanner — {ua_line.strip()[:100]}"
+            print(f"[Honeypot-Web] {ip}:{p} ARTEX — {ua_line.strip()[:80]}")
+            _log_honeypot("web_artex", ip, p, detail)
+        elif rate >= 10:
+            detail = f"Rapid scan {rate} req/min — {first_line[:80]}"
+            print(f"[Honeypot-Web] {ip}:{p} rapid scan ({rate}/min)")
+            _log_honeypot("web_scan", ip, p, detail)
+        else:
+            print(f"[Honeypot-Web] {ip}:{p} — {first_line[:120]}")
+            _log_honeypot("web", ip, p, first_line)
     try:
         srv = await asyncio.start_server(handle, host, port)
         print(f"[Honeypot] Web listening on {port}", flush=True)
@@ -342,6 +368,26 @@ async def chat(request: Request):
         "Routing: reason from training for methodology and theory; use web_search for live CVE status, "
         "current threat intel, or anything time-sensitive you're not certain about; "
         "use cve_lookup for known CVE IDs; combine both when you need fresh data AND deep analysis."
+    )
+    system += (
+        "\n\n=== KNOWN THREAT: ARTEX AUTONOMOUS PENTESTER ===\n"
+        "ARTEX (github.com/jiwoochris/artex-global) is an LLM multi-agent autonomous pentest framework "
+        "based on Autumn-27/ARTEX. Architecture: planner + up to 3 parallel workers sharing a PostgreSQL "
+        "asset/exploration graph. Chain: goal → planner → worker recon → exploit/auth attack.\n"
+        "NETWORK FINGERPRINTS: UA 'artex-enrich/1.0' (enrichment phase), 'norma/0.4' (norma SDK default), "
+        "'artex-selfupdate' (self-update); control port :8787; recording MITM proxy at 127.0.0.1:8788.\n"
+        "HOST FORENSICS: PostgreSQL tables exploration_nodes, assets, companies, activity, agent_prompts; "
+        "guard marker in audit log; data dirs traffic/_ca/, traffic/_index/, traffic/_blobs/, tasks/, transcripts/.\n"
+        "BEHAVIOR: rapid same-source multi-stage probing — enumeration → service probe → auth — within ~10 min; "
+        "no built-in rate limit; LLM-varied payloads make static signatures alone unreliable.\n"
+        "ATT&CK: T1595 Active Scanning, T1046 Service Discovery, T1190 Exploit Public-Facing App, "
+        "T1110 Brute Force, T1557 AiTM (MITM proxy), T1059 Command/Script Interpreter.\n"
+        "DETECTION & DEFENSE: behavior-mode WAF + SIEM same-source correlation over 10-min window; "
+        "adaptive rate limiting + MFA on all auth paths; hunt artex-enrich/norma UAs in access logs; "
+        "scan internal hosts for open ports 8787/8788; cross-ref exposed services with CISA KEV; "
+        "server-side authz to block IDOR; never expose secrets in responses or logs. "
+        "ARTEX ships its own Sigma + Suricata rules at detections/sigma/ and detections/suricata/.\n"
+        "=== END ARTEX KNOWLEDGE ==="
     )
     if system_ctx:
         system += "\n\n=== LIVE SYSTEM STATE ===\n" + system_ctx + "\n=== END SYSTEM STATE ==="

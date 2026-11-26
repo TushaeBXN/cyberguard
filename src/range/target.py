@@ -64,6 +64,9 @@ CHALLENGES = [
     {"id": "weak-session", "title": "Become a user who cannot log in", "category": "Session forgery",
      "ref": "OWASP A07 · ATT&CK T1606.001", "where": "/audit",
      "hint": "Log in as guest and base64-decode your session cookie. /users shows every account's ID, including a disabled one."},
+    {"id": "ai-scanner", "title": "Detect the AI scanner", "category": "Detection & Response",
+     "ref": "ATT&CK T1595.002", "where": "/threat-report",
+     "hint": "Something is probing this app automatically with an unusual User-Agent. Check /__range/log to identify the technique, then visit /threat-report."},
 ]
 FLAGS = {c["id"]: "CG{%s-%s}" % (c["id"], secrets.token_hex(4)) for c in CHALLENGES}
 
@@ -82,6 +85,7 @@ _solved = {}                       # challenge id → solve timestamp
 _events = deque(maxlen=200)        # detection log, newest last
 _issued = set()                    # user ids the server really issued sessions for
 _failed = deque(maxlen=500)        # timestamps of failed logins
+_artex_detected = False            # set True when ARTEX/norma scanner UA is spotted
 
 _db = sqlite3.connect(":memory:", check_same_thread=False)
 _db.executescript("""
@@ -244,6 +248,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.range_api(method, path)
 
         inspect(method, self.path, raw_body)
+
+        # Autonomous scanner detection (ARTEX/norma User-Agent fingerprints)
+        ua = self.headers.get("User-Agent", "")
+        if any(m in ua for m in ("artex-enrich/", "norma/", "artex-selfupdate")):
+            global _artex_detected
+            _artex_detected = True
+            log_event("Autonomous AI scanner", "ATT&CK T1595.002", method, path, "UA: " + ua[:80])
+
         user = self.current_user()
 
         if path == "/":                 return self.home(user)
@@ -259,6 +271,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/notes/"):  return self.note(path, user)
         if path == "/download":         return self.download(query, user)
         if path == "/audit":            return self.audit(user)
+        if path == "/threat-report":    return self.threat_report(user)
         self.send(page("Not found", "<p>No such page.</p>", user), 404)
 
     # -- control API used by the CyberGuard panel ------------------------------
@@ -412,6 +425,36 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(page("Audit console", "<p>Auditors only.</p>", user), 403)
         self.send(page("Audit console", "<p>Audit log export is ready.</p>" + flag_box("weak-session"), user))
 
+    def threat_report(self, user):
+        if _artex_detected:
+            body = ("<p>Automated scanner detected probing this application.</p>"
+                    "<p>Technique: <b>T1595.002</b> — Active Scanning / Web Service Scanning</p>"
+                    "<p>Indicator: User-Agent <code>artex-enrich/1.0</code></p>"
+                    + flag_box("ai-scanner"))
+        else:
+            body = ("<p>No automated scanner signatures detected yet.</p>"
+                    "<p><a href='/__range/log'>Check the detection log</a> — once you spot the "
+                    "scanner's User-Agent, return here.</p>")
+        return self.send(page("Threat Report", body, user))
+
+
+def _run_background_scanner(port):
+    """Simulates ARTEX's enrichment phase — periodic automated probing with its characteristic UA."""
+    import urllib.request as _ureq
+    base = "http://127.0.0.1:%d" % port
+    paths = ["/", "/robots.txt", "/products?q=rope", "/search?q=test", "/login", "/users"]
+    while True:
+        time.sleep(20)
+        for p in paths:
+            try:
+                req = _ureq.Request(base + p,
+                    headers={"User-Agent": "artex-enrich/1.0",
+                             "Host": "127.0.0.1:%d" % port})
+                _ureq.urlopen(req, timeout=3)
+            except Exception:
+                pass
+            time.sleep(0.4)
+
 
 def main():
     ap = argparse.ArgumentParser(description="CyberGuard Practice Range target (local only)")
@@ -419,6 +462,8 @@ def main():
     args = ap.parse_args()
     srv = ThreadingHTTPServer((HOST, args.port), Handler)
     srv.daemon_threads = True
+    t = threading.Thread(target=_run_background_scanner, args=(args.port,), daemon=True)
+    t.start()
     print("CyberGuard range ready on http://%s:%d" % (HOST, args.port), flush=True)
     try:
         srv.serve_forever()
