@@ -74,9 +74,9 @@ Full incident reports (DOCX) with attacker profiles, captured payloads, CVE mapp
 - macOS 10.15+
 - Node.js 18+
 - Python 3.9+
-- [Ollama](https://ollama.ai) (for AI chat)
+- A model backend for AI chat — **any** of: [Ollama](https://ollama.ai), LM Studio, vLLM, llama.cpp, or a hosted gateway (see [AI Integration](#ai-integration--bring-your-own-model))
 - MySQL 8+ (for persistent memory — optional but recommended)
-- [Kerrigan-Fantasma](https://github.com/TushaeBXN/kerrigan-fantasma) cloned to `~/Desktop/kerrigan-fantasma`
+- [Kerrigan-Fantasma](https://github.com/TushaeBXN/kerrigan-fantasma) cloned to `~/Desktop/kerrigan-fantasma` — optional, only if you use it as the brain
 
 ---
 
@@ -91,10 +91,11 @@ cd cyberguard
 npm install
 
 # 3. Install Python dependencies
-pip3 install fastapi uvicorn ollama mysql-connector-python python-dotenv
+pip3 install -r requirements.txt
 
-# 4. Pull the AI model
-ollama pull deepseek-coder:6.7b
+# 4. Set up a model — e.g. a local one via Ollama (or any backend; see AI Integration)
+ollama pull llama3.1:8b
+cp src/models.example.json src/models.json   # then edit to taste
 
 # 5. Configure database (optional)
 cp .env.example .env
@@ -265,27 +266,61 @@ cyberguard/
 
 ---
 
-## AI Integration — Kerrigan-Fantasma
+## AI Integration — bring your own model
 
-CyberGuard AI is the interface layer. [Kerrigan-Fantasma](https://github.com/TushaeBXN/kerrigan-fantasma) is the AI brain:
+CyberGuard AI is **model-agnostic**. [Kerrigan-Fantasma](https://github.com/TushaeBXN/kerrigan-fantasma)
+is the default brain, but you can plug in **any** strong tool-calling model —
+a local uncensored/abliterated model, a hosted frontier model, whatever you
+prefer. The app just talks to whatever you configure.
 
-- **Model**: `deepseek-coder:6.7b` via Ollama (upgradeable to any Ollama model)
-- **Live context**: Every chat message includes your real-time CPU, RAM, open ports, active threats, and security check results — Kerrigan answers about *your specific machine*
-- **Memory**: Conversations stored to `kerrigan_db.conversations` and `kerrigan_db.memories` in MySQL
-- **Safety gate**: Overmind blocks live weaponization on all output paths
-- **Fuzzer**: 7-agent collaborative fuzzer finds and patches vulnerabilities autonomously
-- **PQC**: Post-quantum cryptography via liboqs (ML-KEM-768, SLH-DSA-SHA2-128)
-- **Adaptive defense**: Learns attack patterns in real time, writes blocking rules to `adaptive_defense.jsonl`
+- **Any backend**: anything OpenAI-compatible (Ollama, LM Studio, vLLM,
+  llama.cpp server, text-generation-webui, LocalAI, OpenRouter, Groq, Together,
+  DeepInfra, Fireworks …), native Ollama, or Anthropic. See
+  [`src/providers.py`](src/providers.py).
+- **Function calling**: the model can call built-in, read-only tools —
+  `cve_lookup` (live NVD), `threat_pack_info` (loaded detection pack),
+  `system_telemetry` (this machine's live snapshot). See
+  [`src/ai_tools.py`](src/ai_tools.py). Dangerous actions (hardening fixes,
+  process kill) stay behind the Electron-only gates and are **not** model-callable.
+- **Fallback chain**: configure several providers; the first that answers wins,
+  the rest are automatic fallbacks.
+- **Live context**: every chat message includes your real-time CPU, RAM, open
+  ports, active threats, and security checks — the model answers about *your machine*.
+- **Memory / safety / PQC / adaptive defense**: unchanged (MySQL memory,
+  Overmind output gate, liboqs PQC, `adaptive_defense.jsonl`).
 
-### Upgrading the AI model
+### Configuring a model
+
+Copy the template and edit it (it's gitignored, so your keys stay local):
 
 ```bash
-# Pull a better model
-ollama pull kerrigan-fantasma:latest
-
-# Update kerrigan_server.py
-_model = "kerrigan-fantasma:latest"  # line 49
+cp src/models.example.json src/models.json
+# edit src/models.json — delete the providers you don't use
 ```
+
+Example — point everything at a local uncensored model served by Ollama:
+
+```json
+{ "providers": [
+  { "name": "local", "kind": "openai",
+    "base_url": "http://localhost:11434/v1", "api_key": "ollama",
+    "model": "dolphin-llama3:8b", "supports_tools": true }
+] }
+```
+
+Then check what's live:
+
+```bash
+curl -s localhost:7432/models | python3 -m json.tool
+```
+
+With **no** config file, CyberGuard falls back to the legacy Magnitude→Ollama
+chain from environment variables, so existing setups keep working unchanged.
+Env knobs (`CYBERGUARD_MODELS_FILE`, `CYBERGUARD_TOOLS`, `CYBERGUARD_PERSONA`,
+`OLLAMA_MODEL`, …) are documented in [`.env.example`](.env.example).
+
+> A model's own content filtering is its own; CyberGuard doesn't add or remove
+> any. Run only authorized testing against systems and networks you own.
 
 ---
 

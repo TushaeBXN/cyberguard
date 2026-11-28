@@ -1,0 +1,11 @@
+# CyberGuard AI server
+fastapi
+uvicorn
+python-dotenv
+requests
+mysql-connector-python
+
+# Model backends (install only what your configured providers use):
+openai           # any OpenAI-compatible server: Ollama/LM Studio/vLLM/llama.cpp/OpenRouter/Groq/...
+ollama           # optional: native Ollama client
+# anthropic      # optional: only if you configure an "anthropic" provider

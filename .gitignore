@@ -4,3 +4,12 @@ dist/
 .DS_Store
 *.log
 .env
+
+# local model config (may contain keys)
+src/models.json
+
+__pycache__/
+*.pyc
+
+# local reference clone of upstream ARTEX (not part of this repo)
+artex-global/

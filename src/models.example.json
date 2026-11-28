@@ -1,0 +1,54 @@
+{
+  "_comment": [
+    "CyberGuard model configuration. Copy to src/models.json (gitignored) or",
+    "point $CYBERGUARD_MODELS_FILE at a copy. Providers are tried top to bottom;",
+    "the first that answers wins, the rest are fallbacks. Delete the ones you",
+    "don't use. Keys: put real API keys in an env var via 'api_key_env', never",
+    "inline in a file you commit.",
+    "",
+    "kind = 'openai' works for ANY OpenAI-compatible server: Ollama (/v1),",
+    "LM Studio, vLLM, llama.cpp server, text-generation-webui, LocalAI, and",
+    "hosted gateways (OpenRouter, Groq, Together, DeepInfra, Fireworks)."
+  ],
+  "providers": [
+    {
+      "name": "local-ollama",
+      "kind": "openai",
+      "base_url": "http://localhost:11434/v1",
+      "api_key": "ollama",
+      "model": "llama3.1:8b",
+      "supports_tools": true
+    },
+    {
+      "name": "lm-studio",
+      "kind": "openai",
+      "base_url": "http://localhost:1234/v1",
+      "api_key": "lm-studio",
+      "model": "your-local-model",
+      "supports_tools": true
+    },
+    {
+      "name": "vllm-uncensored",
+      "kind": "openai",
+      "base_url": "http://localhost:8000/v1",
+      "api_key_env": "VLLM_API_KEY",
+      "model": "cognitivecomputations/dolphin-2.9-llama3-8b",
+      "supports_tools": true
+    },
+    {
+      "name": "openrouter",
+      "kind": "openai",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key_env": "OPENROUTER_API_KEY",
+      "model": "meta-llama/llama-3.1-70b-instruct",
+      "supports_tools": true
+    },
+    {
+      "name": "anthropic",
+      "kind": "anthropic",
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "model": "claude-sonnet-5-5",
+      "supports_tools": false
+    }
+  ]
+}
