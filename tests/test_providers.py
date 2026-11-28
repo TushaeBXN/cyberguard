@@ -17,9 +17,13 @@ import ai_tools
 # Legacy env fallback: produces a magnitude + ollama chain with no config file.
 for v in ("CYBERGUARD_MODELS_FILE",):
     os.environ.pop(v, None)
+# Hermetic: ignore any real src/models.json on the machine running the tests.
+_real_here = providers._HERE
+providers._HERE = Path(tempfile.mkdtemp())
 legacy = providers.load_providers()
 assert [p.name for p in legacy] == ["magnitude", "ollama"], [p.name for p in legacy]
 assert all(p.kind == "openai" for p in legacy)
+providers._HERE = _real_here
 
 # File config: respected, keys resolved from env, inline keys never required.
 os.environ["MY_KEY"] = "secret-123"
