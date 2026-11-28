@@ -347,11 +347,28 @@ Example — point everything at a local uncensored model served by Ollama:
 ] }
 ```
 
-Then check what's live:
+Then check what's live (the server requires its token on every request):
 
 ```bash
-curl -s localhost:7432/models | python3 -m json.tool
+curl -s -H "x-cyberguard-token: $CYBERGUARD_API_TOKEN" localhost:7432/models | python3 -m json.tool
 ```
+
+### Choosing a model (tool calling matters most)
+
+The assistant is only as useful as the model's **function calling**. Any model —
+censored or uncensored/abliterated — works if it can emit tool calls, and you
+choose what to run. Verify a model before relying on it:
+
+```bash
+python3 src/check_model.py --model hermes3:latest     # one Ollama model
+python3 src/check_model.py                            # everything in models.json
+```
+
+It prints PASS only if the model actually called a tool *and* answered. Tested
+passing with local Ollama models: `hermes3`, `llama3.1:8b`, and an abliterated
+("heretic") LFM2.5 build. Many abliterated fine-tunes lose tool-calling ability;
+if one fails, try another build of the same family or set `"supports_tools": false`
+(chat works, tools are skipped).
 
 With **no** config file, CyberGuard falls back to the legacy Magnitude→Ollama
 chain from environment variables, so existing setups keep working unchanged.
