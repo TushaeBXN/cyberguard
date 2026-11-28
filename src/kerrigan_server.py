@@ -57,22 +57,12 @@ except Exception as e:
     print(f"[Server] AI modules not fully available: {e}")
     KERRIGAN_AVAILABLE = False
 
-try:
-    import ollama as _ollama
-    OLLAMA_AVAILABLE = True
-except ImportError:
-    OLLAMA_AVAILABLE = False
-
-# Magnitude (OpenAI-compatible, localhost:10240) — primary inference backend for trained Kerrigan
-MAGNITUDE_BASE = os.environ.get("MAGNITUDE_BASE", "http://localhost:10240/v1")
-MAGNITUDE_KEY  = os.environ.get("MAGNITUDE_KEY", "magnitude")  # any non-empty string
-try:
-    from openai import OpenAI as _OpenAI
-    _magnitude_client = _OpenAI(api_key=MAGNITUDE_KEY, base_url=MAGNITUDE_BASE)
-    MAGNITUDE_AVAILABLE = True
-except ImportError:
-    _magnitude_client = None
-    MAGNITUDE_AVAILABLE = False
+# ── Model-agnostic inference ─────────────────────────────────────────────────
+# Any backend works (Ollama / LM Studio / vLLM / llama.cpp / hosted gateways /
+# Anthropic). Configure in src/models.json or $CYBERGUARD_MODELS_FILE; with no
+# config it falls back to the legacy Magnitude→Ollama chain from env vars.
+import providers as _providers
+import ai_tools as _ai_tools
 
 @asynccontextmanager
 async def lifespan(app):
@@ -147,10 +137,10 @@ _start    = time.time()
 _router   = None
 _overmind = None
 _memory   = None
-# Model name in Magnitude catalog — set to your GGUF filename (without extension) after export
-# Until trained model is ready, falls back to Ollama deepseek-coder:6.7b
-_model         = os.environ.get("KERRIGAN_MODEL", "kerrigan-fantasma-q4_k_m")
-_fallback_model = "kerrigan"
+# Provider chain is built lazily from config on first use (see providers.py).
+# Whether the model is allowed to call tools (function calling). On by default;
+# set CYBERGUARD_TOOLS=0 to force plain chat for a model that lacks tool support.
+_TOOLS_ENABLED = os.environ.get("CYBERGUARD_TOOLS", "1") not in ("0", "false", "no")
 
 # ── MySQL direct connection ────────────────────────────────────────────────────
 import hashlib
@@ -636,20 +626,9 @@ async def chat(request: Request):
         except Exception:
             pass
 
-    # Build prompt — matches Kerrigan's trained SYSTEM_PROMPT + live telemetry injection
-    system = (
-        "You are Kerrigan-Fantasma — security research AI, Anthos Intelligence, Winston-Salem NC. "
-        "Built by Brian Tushae Thomas. Running inside CyberGuard AI on this machine.\n\n"
-        "Personality: Direct. Efficient. Dry wit when the moment earns it. No hedging, no filler. "
-        "If you know something, say it clean. If you don't know something for certain, look it up.\n\n"
-        "You have DIRECT ACCESS to this machine's live security telemetry — it is injected below. "
-        "NEVER say you lack real-time data. You have it. Answer specifically about THIS machine.\n\n"
-        "Tools available: web_search, shell, cve_lookup, file_read, python, nmap, searchsploit, "
-        "sigma_gen, yara_gen, whois, rea, zbt.\n\n"
-        "Routing: reason from training for methodology and theory; use web_search for live CVE status, "
-        "current threat intel, or anything time-sensitive you're not certain about; "
-        "use cve_lookup for known CVE IDs; combine both when you need fresh data AND deep analysis."
-    )
+    # Build prompt — persona is model-agnostic and overridable (providers.load_persona),
+    # so any plugged-in model gets the same operating instructions + live telemetry.
+    system = _providers.load_persona()
     system += (
         "\n\n=== KNOWN THREAT: ARTEX AUTONOMOUS PENTESTER ===\n"
         "ARTEX (github.com/jiwoochris/artex-global) is an LLM multi-agent autonomous pentest framework "
@@ -683,40 +662,17 @@ async def chat(request: Request):
     # Generate a stable conversation ID from the first user message
     conv_id = hashlib.md5(message[:64].encode()).hexdigest()[:16]
 
-    # Save user message to MySQL
-    _save_to_db(conv_id, "user", message, model=_model)
+    # Expose the live telemetry to the model's system_telemetry tool for this turn.
+    _ai_tools.set_telemetry_provider((lambda c: (lambda: {"telemetry": c}))(system_ctx))
 
-    # Call Magnitude (trained Kerrigan) → fallback to Ollama → error
-    active_model = _model
-    reply = None
-
-    if MAGNITUDE_AVAILABLE:
-        try:
-            resp = _magnitude_client.chat.completions.create(
-                model=_model,
-                messages=messages,
-                temperature=0.6,
-                top_p=0.95,
-                max_tokens=2048,
-            )
-            reply = resp.choices[0].message.content
-        except Exception as e:
-            # Magnitude not running or model not loaded — fall through to Ollama
-            print(f"[Magnitude] {e} — falling back to Ollama", flush=True)
-
-    if reply is None and OLLAMA_AVAILABLE:
-        active_model = _fallback_model
-        if _router is not None:   # Abathur picks the best installed expert model
-            try:
-                active_model = _router.route(message).model or _fallback_model
-            except Exception:
-                pass
-        try:
-            resp = _ollama.chat(model=active_model, messages=messages)
-            reply = resp["message"]["content"]
-        except Exception as e:
-            print(f"[Ollama] chat error: {e}", flush=True)
-            reply = f"[Ollama error. Is Ollama running with {active_model}? Details are in the server log.]"
+    # Run through the model-agnostic provider chain, with function calling.
+    tools = _ai_tools.schemas() if _TOOLS_ENABLED else None
+    result = _providers.get_chain().chat(
+        messages, tools=tools,
+        tool_executor=_ai_tools.execute if tools else None,
+    )
+    reply = result.get("reply") or "[No reply from model]"
+    active_model = result.get("model") or result.get("provider") or "unknown"
 
     # Screen the model's answer too — gate() blocks or annotates unsafe output.
     if _overmind and reply:
@@ -725,13 +681,8 @@ async def chat(request: Request):
         except Exception:
             pass
 
-    if reply is None:
-        reply = (
-            "[Kerrigan offline. Start Magnitude: magnitude run kerrigan-fantasma-q4_k_m.gguf "
-            "or install Ollama as a fallback.]"
-        )
-
-    # Save assistant reply to MySQL
+    # Save user + assistant messages to MySQL
+    _save_to_db(conv_id, "user", message, model=active_model)
     _save_to_db(conv_id, "assistant", reply, model=active_model)
 
     # Save as memory entry so it appears in Memories tab
@@ -748,7 +699,11 @@ async def chat(request: Request):
         except Exception:
             pass
 
-    return JSONResponse({"reply": reply, "blocked": False, "model": active_model})
+    return JSONResponse({
+        "reply": reply, "blocked": False,
+        "model": active_model, "provider": result.get("provider"),
+        "backend": result.get("backend"), "tool_calls": result.get("tool_calls", []),
+    })
 
 
 @app.get("/status")
@@ -759,24 +714,19 @@ async def status():
             mem_count = _memory.count()
         except Exception:
             pass
-    # Check if Magnitude is actually serving (ping models list)
-    magnitude_live = False
-    if MAGNITUDE_AVAILABLE:
-        try:
-            _magnitude_client.models.list()
-            magnitude_live = True
-        except Exception:
-            pass
+    chain = _providers.get_chain()
+    provider_list = chain.describe()
+    primary = provider_list[0] if provider_list else None
 
     return {
-        "model":          _model,
-        "fallback_model": _fallback_model,
+        "model":          primary["model"] if primary else None,
+        "providers":      provider_list,
+        "tools_enabled":  _TOOLS_ENABLED,
+        "tools":          [s["function"]["name"] for s in _ai_tools.schemas()],
         "memory_count":   mem_count,
         "uptime_s":       round(time.time() - _start, 1),
         "ai_ok":          KERRIGAN_AVAILABLE,
-        "magnitude_ok":   magnitude_live,
-        "ollama_ok":      OLLAMA_AVAILABLE,
-        "backend":        "magnitude" if magnitude_live else ("ollama" if OLLAMA_AVAILABLE else "none"),
+        "backend":        primary["kind"] if primary else "none",
         "features": {
             "honeypot_bind":  HONEYPOT_BIND,
             "honeypot_extra": HONEYPOT_EXTRA,
@@ -785,6 +735,17 @@ async def status():
             "email_alerts":   bool(ALERT_EMAIL and os.environ.get("RESEND_API_KEY")),
             "fuzzer":         CYBERGUARD_FUZZER,
         },
+    }
+
+
+@app.get("/models")
+async def models():
+    """List the configured inference providers (keys never exposed) and the
+    tools available to them. Reload config at runtime with ?reload=1."""
+    return {
+        "providers": _providers.get_chain().describe(),
+        "tools": [s["function"]["name"] for s in _ai_tools.schemas()],
+        "tools_enabled": _TOOLS_ENABLED,
     }
 
 
@@ -812,19 +773,12 @@ async def hunt(request: Request):
 import hardening
 
 def _hardening_ask(prompt):
-    """Local-model completion for hardening explanations: Magnitude, then Ollama. Returns (text, model)."""
-    messages = [{"role": "user", "content": prompt}]
-    if MAGNITUDE_AVAILABLE:
-        try:
-            resp = _magnitude_client.chat.completions.create(model=_model, messages=messages,
-                                                             temperature=0.2, max_tokens=2048)
-            return resp.choices[0].message.content, _model
-        except Exception:
-            pass
-    if OLLAMA_AVAILABLE:
-        resp = _ollama.chat(model=_fallback_model, messages=messages)
-        return resp["message"]["content"], _fallback_model
-    raise RuntimeError("No local model running (start Magnitude or Ollama)")
+    """Model completion for hardening explanations via the provider chain.
+    No tools here — these are short, factual explanations. Returns (text, model)."""
+    result = _providers.get_chain().chat([{"role": "user", "content": prompt}])
+    if result.get("model") is None:
+        raise RuntimeError(result.get("reply", "No model backend available"))
+    return result["reply"], result["model"]
 
 @app.post("/hardening/scan")
 async def hardening_scan(request: Request):
