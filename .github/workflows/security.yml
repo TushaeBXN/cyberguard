@@ -1,0 +1,76 @@
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '0 6 * * 1'   # weekly, catches newly disclosed CVEs
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read   # gitleaks lists the PR's commits
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  npm-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm }
+      - run: npm ci
+      # Gate on what ships in the app. Build tooling (electron-builder) is reported
+      # but doesn't fail the job until it can move to a new major version.
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npm audit --audit-level=high
+        continue-on-error: true
+
+  pip-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install pip-audit
+      - run: pip-audit -r requirements.txt
+
+  codeql:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read          # codeql-action reads the workflow run
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [javascript-typescript, python]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: '${{ matrix.language }}'
+          config-file: ./.github/codeql/codeql-config.yml
+      # Code scanning isn't enabled on this private repo (it needs GitHub Code
+      # Security), so keep the SARIF here instead of uploading it.
+      - uses: github/codeql-action/analyze@v4
+        with:
+          upload: never
+          output: sarif-results
+      - name: Report findings
+        run: python3 .github/codeql/report.py sarif-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: codeql-${{ matrix.language }}
+          path: sarif-results

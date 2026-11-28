@@ -8,8 +8,12 @@ dist/
 # local model config (may contain keys)
 src/models.json
 
-__pycache__/
-*.pyc
-
 # local reference clone of upstream ARTEX (not part of this repo)
 artex-global/
+
+__pycache__/
+*.pyc
+.env.*
+!.env.example
+*.pem
+*.key

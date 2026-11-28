@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self' 'unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:;">
+        content="default-src 'self'; script-src 'self' 'unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://flagcdn.com; connect-src 'self' https://ipapi.co; worker-src 'self' blob:; object-src 'none'; base-uri 'none'">
   <title>CyberGuard AI</title>
   <style>
     body { margin: 0; background: #f9fafb; }
@@ -17,7 +17,11 @@
 
     function _showError(msg) {
       var el = document.getElementById('root');
-      if (el) el.innerHTML = '<div style="padding:24px;font-family:monospace;font-size:13px;background:#1e1e2e;color:#f38ba8;margin:16px;border-radius:8px;white-space:pre-wrap">' + msg + '</div>';
+      if (!el) return;
+      var box = document.createElement('div');
+      box.style.cssText = 'padding:24px;font-family:monospace;font-size:13px;background:#1e1e2e;color:#f38ba8;margin:16px;border-radius:8px;white-space:pre-wrap';
+      box.textContent = String(msg);
+      el.replaceChildren(box);
     }
     window.onerror = function(msg, src, line, col) { _showError('ERROR: ' + msg + '\n  at ' + src + ':' + line + ':' + col); };
     window.addEventListener('unhandledrejection', function(e) { _showError('ASYNC ERROR: ' + e.reason); });
@@ -58,8 +62,14 @@
 <script>window._stage.push('react-dom');</script>
 <script src="vendor/babel.min.js"></script>
 <script>window._stage.push('babel'); window._stage.push('Babel-global=' + !!window.Babel);</script>
+<script>
+  // The bundled @babel/standalone is v8, whose React preset defaults to the
+  // automatic runtime (emits `import ... from "react/jsx-runtime"`), which a
+  // plain <script> can't run. Use the classic runtime (React.createElement).
+  if (window.Babel) Babel.registerPreset('react-classic', { presets: [[Babel.availablePresets.react, { runtime: 'classic' }]] });
+</script>
 
-<script type="text/babel">
+<script type="text/babel" data-presets="react-classic">
 const { useState, useEffect, useRef } = React;
 const cg = window.cyberguard || {};
 
@@ -98,92 +108,211 @@ const MessageSquare = p => <Ico {...p} d={[['path',{d:'M21 15a2 2 0 0 1-2 2H7l-4
 const Send          = p => <Ico {...p} d={[['line',{x1:'22',y1:'2',x2:'11',y2:'13'}],['polygon',{points:'22 2 15 22 11 13 2 9 22 2'}]]}/>;
 const Cpu           = p => <Ico {...p} d={[['rect',{x:'4',y:'4',width:'16',height:'16',rx:'2',ry:'2'}],['rect',{x:'9',y:'9',width:'6',height:'6'}],['line',{x1:'9',y1:'1',x2:'9',y2:'4'}],['line',{x1:'15',y1:'1',x2:'15',y2:'4'}],['line',{x1:'9',y1:'20',x2:'9',y2:'23'}],['line',{x1:'15',y1:'20',x2:'15',y2:'23'}],['line',{x1:'20',y1:'9',x2:'23',y2:'9'}],['line',{x1:'20',y1:'14',x2:'23',y2:'14'}],['line',{x1:'1',y1:'9',x2:'4',y2:'9'}],['line',{x1:'1',y1:'14',x2:'4',y2:'14'}]]}/>;
 
+const Globe         = p => <Ico {...p} d={[['circle',{cx:'12',cy:'12',r:'10'}],['line',{x1:'2',y1:'12',x2:'22',y2:'12'}],['path',{d:'M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z'}]]}/>;
+const RefreshCw     = p => <Ico {...p} d={[['polyline',{points:'23 4 23 10 17 10'}],['polyline',{points:'1 20 1 14 7 14'}],['path',{d:'M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15'}]]}/>;
+const CheckCircle   = p => <Ico {...p} d={[['path',{d:'M22 11.08V12a10 10 0 1 1-5.93-9.14'}],['polyline',{points:'22 4 12 14.01 9 11.01'}]]}/>;
+const ChevronRight  = p => <Ico {...p} d={[['polyline',{points:'9 18 15 12 9 6'}]]}/>;
+const Ban           = p => <Ico {...p} d={[['circle',{cx:'12',cy:'12',r:'10'}],['line',{x1:'4.93',y1:'4.93',x2:'19.07',y2:'19.07'}]]}/>;
+
+// ── Shared UI ─────────────────────────────────────────────────────────────────
+const SEV_ORDER = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+const sevBadge  = s => ({ critical:'bg-red-100 text-red-800', high:'bg-orange-100 text-orange-700',
+                          medium:'bg-yellow-100 text-yellow-700', low:'bg-blue-100 text-blue-800' }[String(s||'').toLowerCase()] || 'bg-gray-100 text-gray-700');
+const statusBadge = s => s==='pass' ? 'bg-green-100 text-green-800' : s==='warn' ? 'bg-yellow-100 text-yellow-800' : 'bg-red-100 text-red-800';
+const statusDot   = s => s==='pass' ? 'bg-green-500' : s==='warn' ? 'bg-yellow-500' : 'bg-red-500';
+const ago = ts => {
+  if (!ts) return '';
+  const s = Math.max(0, (Date.now() - (typeof ts === 'number' ? (ts < 1e12 ? ts * 1000 : ts) : Date.parse(ts))) / 1000);
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.round(s/60)} min ago`;
+  if (s < 86400) return `${Math.round(s/3600)} h ago`;
+  return `${Math.round(s/86400)} d ago`;
+};
+
+function Card({ title, icon: Icon, action, children, className = '' }) {
+  return (
+    <div className={`bg-white rounded-2xl p-5 shadow-sm border border-gray-100 ${className}`}>
+      {(title || action) && (
+        <div className="flex items-center justify-between mb-4 gap-3">
+          <h3 className="font-semibold text-gray-900 flex items-center gap-2">
+            {Icon && <Icon className="w-4 h-4 text-gray-500"/>}{title}
+          </h3>
+          {action}
+        </div>
+      )}
+      {children}
+    </div>
+  );
+}
+
+const Btn = ({ kind = 'primary', className = '', ...rest }) => {
+  const k = { primary:'bg-blue-600 hover:bg-blue-700 text-white',
+              danger:'bg-red-500 hover:bg-red-600 text-white',
+              ghost:'bg-white hover:bg-gray-100 text-gray-700 border border-gray-200' }[kind];
+  return <button {...rest} className={`px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50 ${k} ${className}`}/>;
+};
+
+const Empty = ({ children }) => <div className="text-sm text-gray-400 py-6 text-center">{children}</div>;
+
+// Collapse repeated detections (e.g. ten "port reachable" lows) into one row per type.
+function groupThreats(list) {
+  const groups = new Map();
+  for (const t of list) {
+    const key = t.type || t.description || 'Detection';
+    const g = groups.get(key) || { type: key, items: [], severity: 'low', latest: t };
+    g.items.push(t);
+    const sev = String(t.severity || 'low').toLowerCase();
+    if ((SEV_ORDER[sev] ?? 9) < (SEV_ORDER[g.severity] ?? 9)) g.severity = sev;
+    groups.set(key, g);
+  }
+  return [...groups.values()].sort((a, b) => (SEV_ORDER[a.severity] ?? 9) - (SEV_ORDER[b.severity] ?? 9) || b.items.length - a.items.length);
+}
+
+// Score 0–100 from the last hardening scan, else from the quick checks.
+function securityScore(lastScan, checks) {
+  if (lastScan && lastScan.counts) {
+    const c = lastScan.counts;
+    return { score: Math.max(0, 100 - (c.critical||0)*25 - (c.high||0)*15 - (c.medium||0)*8 - (c.low||0)*3), basis: 'scan' };
+  }
+  if (checks && checks.length) {
+    const pts = checks.reduce((n, c) => n + (c.status === 'pass' ? 1 : c.status === 'warn' ? 0.5 : 0), 0);
+    return { score: Math.round(100 * pts / checks.length), basis: 'quick' };
+  }
+  return { score: null, basis: 'none' };
+}
+const scoreColor = s => s == null ? 'text-gray-400' : s >= 80 ? 'text-green-600' : s >= 60 ? 'text-yellow-600' : 'text-red-600';
+const scoreBar   = s => s >= 80 ? 'bg-green-500' : s >= 60 ? 'bg-yellow-500' : 'bg-red-500';
+
 // ── Dashboard ─────────────────────────────────────────────────────────────────
-function DashboardView({ stats, threats, secChecks }) {
-  const failCount = (secChecks||[]).filter(c => c.status === 'fail').length;
-  const cpu = stats ? Math.round(stats.cpu) : 0;
-  const ram = stats ? stats.ramUsedGB.toFixed(1) : '—';
+function DashboardView({ stats, threats, secChecks, kStatus, lastScan, go }) {
+  const [open, setOpen] = useState(null);
+  const [bl, setBl]     = useState(null);
+  useEffect(() => { cg.blocklistStats && cg.blocklistStats().then(setBl).catch(()=>{}); }, []);
+
+  const { score, basis } = securityScore(lastScan, secChecks);
+  const cpu = stats ? Math.round(stats.cpu) : null;
+  const ramPct = stats && stats.ramTotalGB ? Math.round(100 * stats.ramUsedGB / stats.ramTotalGB) : null;
   const net = stats ? ((stats.netInKB + stats.netOutKB) / 1024).toFixed(1) : '—';
+  const groups = groupThreats(threats);
+  const urgent = threats.filter(t => ['critical','high'].includes(String(t.severity).toLowerCase())).length;
+  const failing = (secChecks||[]).filter(c => c.status !== 'pass');
+  const f = (kStatus && kStatus.features) || {};
+  const blEntries = bl ? (bl.inbound.ips + bl.inbound.ranges + bl.outbound.ips + bl.outbound.ranges) : 0;
+
+  const health = [
+    ['Kerrigan server', kStatus?.online, kStatus?.online ? `up ${Math.round((kStatus.uptime_s||0)/60)} min` : 'not running — check KERRIGAN_PATH'],
+    ['AI backend', kStatus?.backend && kStatus.backend !== 'none', kStatus?.backend && kStatus.backend !== 'none' ? kStatus.backend : 'none (start Magnitude or Ollama)'],
+    ['Honeypots', kStatus?.online, f.honeypot_bind ? `listening on ${f.honeypot_bind}${f.honeypot_extra ? ' · +FTP/SMTP/RDP' : ''}` : '—'],
+    ['IP blocklist', blEntries > 0, blEntries > 0 ? `${blEntries.toLocaleString()} entries · ${ago(Math.max(bl.inbound.updated, bl.outbound.updated))}` : 'downloading…'],
+    ['Auto-block', !!f.autoblock, f.autoblock ? (f.pf_helper ? 'on' : 'on, but setup_pf.sh not run') : 'off'],
+  ];
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-      <div className="lg:col-span-2 bg-white rounded-2xl p-6 shadow-sm border border-gray-100">
-        <h3 className="text-xl font-bold text-gray-900 mb-6">Enterprise Security Overview</h3>
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-          <div className="text-center p-4 bg-red-50 rounded-xl">
-            <Bug className="w-8 h-8 text-red-500 mx-auto mb-2" />
-            <div className="text-2xl font-bold text-gray-900">{failCount}</div>
-            <div className="text-sm text-gray-600">Failed Checks</div>
-          </div>
-          <div className="text-center p-4 bg-blue-50 rounded-xl">
-            <Cpu className="w-8 h-8 text-blue-500 mx-auto mb-2" />
-            <div className="text-2xl font-bold text-gray-900">{cpu}%</div>
-            <div className="text-sm text-gray-600">CPU Usage</div>
-          </div>
-          <div className="text-center p-4 bg-green-50 rounded-xl">
-            <Shield className="w-8 h-8 text-green-500 mx-auto mb-2" />
-            <div className="text-2xl font-bold text-gray-900">{threats.length}</div>
-            <div className="text-sm text-gray-600">Threats Seen</div>
-          </div>
-          <div className="text-center p-4 bg-purple-50 rounded-xl">
-            <Network className="w-8 h-8 text-purple-500 mx-auto mb-2" />
-            <div className="text-2xl font-bold text-gray-900">{net}</div>
-            <div className="text-sm text-gray-600">MB/s Net I/O</div>
-          </div>
-        </div>
-        <div className="bg-gray-50 rounded-xl p-4">
-          <h4 className="font-semibold text-gray-900 mb-3">Live Threat Intelligence</h4>
-          <div className="space-y-2 max-h-48 overflow-y-auto">
-            {threats.length === 0
-              ? <div className="text-sm text-gray-500">No threats detected — monitoring active</div>
-              : threats.slice(0,10).map((t,i) => (
-                <div key={i} className="flex items-center justify-between text-sm">
-                  <span className="text-gray-700">{t.description || t.message || t.detail || t.type || '—'}</span>
-                  <span className={`text-xs px-2 py-0.5 rounded-full ml-2 flex-shrink-0 ${
-                    t.severity==='critical'?'bg-red-100 text-red-700':
-                    t.severity==='high'?'bg-orange-100 text-orange-700':'bg-yellow-100 text-yellow-700'}`}>
-                    {t.severity||'info'}
-                  </span>
-                </div>
-              ))
-            }
-          </div>
+    <div className="space-y-6">
+      {/* Score / threats / next step */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <Card>
+          <p className="text-xs font-medium text-gray-400 uppercase tracking-wide mb-1">Security score</p>
+          <p className={`text-4xl font-extrabold mb-2 ${scoreColor(score)}`}>{score == null ? '—' : score}</p>
+          {score != null && <div className="w-full bg-gray-100 rounded-full h-2 mb-2"><div className={`h-2 rounded-full ${scoreBar(score)}`} style={{width:`${score}%`}}/></div>}
+          <p className="text-xs text-gray-400">
+            {basis === 'scan' ? `From the hardening scan ${ago(lastScan.created)}` : basis === 'quick' ? 'From quick checks — run a full scan for the real score' : 'Waiting for checks…'}
+          </p>
+        </Card>
+
+        <Card>
+          <p className="text-xs font-medium text-gray-400 uppercase tracking-wide mb-1">Threats</p>
+          <p className={`text-4xl font-extrabold mb-2 ${urgent ? 'text-red-600' : 'text-gray-900'}`}>{urgent}</p>
+          <p className="text-xs text-gray-400 mb-2">critical or high · {threats.length} detections in total</p>
+          <button onClick={()=>go('ids-ips')} className="text-xs text-blue-600 font-medium hover:underline">Open IDS / IPS →</button>
+        </Card>
+
+        <div className="bg-blue-600 rounded-2xl p-5 text-white shadow-sm">
+          <p className="text-xs font-medium text-blue-200 uppercase tracking-wide mb-1">Next step</p>
+          <p className="text-lg font-bold mb-1">{failing.length ? `${failing.length} quick check${failing.length===1?'':'s'} need attention` : basis === 'scan' ? 'Keep it that way' : 'Run a full hardening scan'}</p>
+          <p className="text-xs text-blue-200 mb-4">Ports, SSH, services, updates, firewall and disk encryption, with one-click fixes.</p>
+          <button onClick={()=>go('hardening')} className="inline-flex items-center gap-1 bg-white text-blue-600 text-sm font-semibold px-4 py-2 rounded-lg hover:bg-blue-50">
+            Open Hardening <ChevronRight className="w-4 h-4"/>
+          </button>
         </div>
       </div>
 
-      <div className="space-y-6">
-        <div className="bg-white rounded-2xl p-6 shadow-sm border border-gray-100">
-          <h3 className="text-lg font-semibold text-gray-900 mb-4">System Status</h3>
-          <div className="space-y-3">
-            <div className="flex justify-between text-sm mb-1">
-              <span className="text-gray-600">CPU Usage</span>
-              <span className="font-medium">{cpu}%</span>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* Grouped detections */}
+        <Card title="Recent detections" icon={AlertTriangle} className="lg:col-span-2"
+              action={<span className="text-xs text-gray-400">grouped by type</span>}>
+          {groups.length === 0 ? <Empty>No threats detected — monitoring is active</Empty> : (
+            <div className="space-y-2 max-h-96 overflow-y-auto">
+              {groups.slice(0, 12).map(g => (
+                <div key={g.type} className="bg-gray-50 rounded-lg">
+                  <button onClick={()=>setOpen(open===g.type?null:g.type)} className="w-full flex items-center gap-3 p-3 text-left">
+                    <span className={`px-2 py-0.5 text-xs rounded-full flex-shrink-0 ${sevBadge(g.severity)}`}>{g.severity}</span>
+                    <span className="flex-1 min-w-0">
+                      <span className="text-sm font-medium text-gray-900">{g.type}</span>
+                      <span className="block text-xs text-gray-500 truncate">{g.latest.detail || g.latest.source || ''}</span>
+                    </span>
+                    {g.items.length > 1 && <span className="text-xs text-gray-500 flex-shrink-0">×{g.items.length}</span>}
+                    <span className="text-xs text-gray-400 flex-shrink-0">{ago(g.latest.timestamp)}</span>
+                  </button>
+                  {open === g.type && (
+                    <div className="px-3 pb-3 space-y-1">
+                      {g.items.slice(0, 20).map((t, i) => (
+                        <div key={i} className="text-xs text-gray-600 font-mono truncate">{t.source ? `${t.source} — ` : ''}{t.detail}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
             </div>
-            <div className="w-full bg-gray-200 rounded-full h-1.5">
-              <div className="bg-blue-500 h-1.5 rounded-full transition-all" style={{width:`${cpu}%`}}></div>
+          )}
+        </Card>
+
+        <div className="space-y-6">
+          <Card title="This machine" icon={Cpu}>
+            <div className="space-y-3 text-sm">
+              {[['CPU', cpu, cpu == null ? '—' : `${cpu}%`], ['Memory', ramPct, stats ? `${stats.ramUsedGB.toFixed(1)} GB` : '—']].map(([k, pct, v]) => (
+                <div key={k}>
+                  <div className="flex justify-between mb-1"><span className="text-gray-600">{k}</span><span className="font-medium">{v}</span></div>
+                  <div className="w-full bg-gray-100 rounded-full h-1.5"><div className="bg-blue-500 h-1.5 rounded-full" style={{width:`${pct||0}%`}}/></div>
+                </div>
+              ))}
+              <div className="flex justify-between"><span className="text-gray-600">Network</span><span className="font-medium">{net} MB/s</span></div>
             </div>
-            <div className="flex justify-between text-sm">
-              <span className="text-gray-600">Memory Used</span>
-              <span className="font-medium">{ram} GB</span>
+          </Card>
+
+          <Card title="Services" icon={Activity}>
+            <div className="space-y-2">
+              {health.map(([name, ok, detail]) => (
+                <div key={name} className="flex items-start gap-2">
+                  <span className={`w-2 h-2 rounded-full mt-1.5 flex-shrink-0 ${ok ? 'bg-green-500' : 'bg-gray-300'}`}/>
+                  <div className="min-w-0">
+                    <div className="text-sm text-gray-800">{name}</div>
+                    <div className="text-xs text-gray-400 truncate">{detail}</div>
+                  </div>
+                </div>
+              ))}
             </div>
-            <div className="flex justify-between text-sm">
-              <span className="text-gray-600">Net I/O</span>
-              <span className="font-medium">{net} MB/s</span>
-            </div>
-          </div>
+          </Card>
         </div>
-        <div className="bg-white rounded-2xl p-6 shadow-sm border border-gray-100">
-          <h3 className="text-lg font-semibold text-gray-900 mb-4">Active Modules</h3>
-          <div className="space-y-2">
-            {[['IDS/IPS Engine',true],['Threat Hunter',true],['Connection Monitor',true],['AI Assistant',true]].map(([name,ok],i)=>(
-              <div key={i} className="flex items-center justify-between">
-                <span className="text-sm text-gray-700">{name}</span>
-                <div className={`w-2 h-2 rounded-full ${ok?'bg-green-400':'bg-gray-300'}`}></div>
+      </div>
+
+      {/* Quick checks */}
+      <Card title="Quick checks" icon={CheckCircle} action={<button onClick={()=>go('hardening')} className="text-xs text-blue-600 hover:underline">Full scan →</button>}>
+        {(!secChecks || secChecks.length === 0) ? <Empty>Running checks…</Empty> : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
+            {secChecks.map(c => (
+              <div key={c.id || c.name} className="flex items-start gap-3 p-3 bg-gray-50 rounded-lg">
+                <span className={`w-2 h-2 rounded-full mt-1.5 flex-shrink-0 ${statusDot(c.status)}`}/>
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-medium text-gray-900">{c.name}</div>
+                  <div className="text-xs text-gray-500">{c.detail}</div>
+                  {c.status !== 'pass' && c.fix && <div className="text-xs text-blue-700 mt-0.5">Fix: {c.fix}</div>}
+                </div>
               </div>
             ))}
           </div>
-        </div>
-      </div>
+        )}
+      </Card>
     </div>
   );
 }
@@ -229,153 +358,90 @@ function PacketAnalyzerView({ connections }) {
   );
 }
 
-// ── Vuln Scanner ──────────────────────────────────────────────────────────────
-function VulnScannerView({ secChecks }) {
-  const [scanResult,  setScanResult]  = useState(null);
-  const [scanLoading, setScanLoading] = useState(false);
+// ── CVE Search & Threat Hunt ──────────────────────────────────────────────────
+function VulnScannerView() {
   const [cveQuery,    setCveQuery]    = useState('macos sequoia');
   const [cveResult,   setCveResult]   = useState(null);
   const [cveLoading,  setCveLoading]  = useState(false);
-  const [huntPath,    setHuntPath]    = useState('/Users/dadsmacpro/Desktop');
+  const [huntPath,    setHuntPath]    = useState('~/Downloads');
   const [huntResults, setHuntResults] = useState(null);
   const [huntLoading, setHuntLoading] = useState(false);
 
-  const runDeepScan = async () => {
-    setScanLoading(true);
-    try {
-      const [ps, hd] = await Promise.all([
-        cg.pentestPortscan('127.0.0.1', [21,22,23,25,53,80,443,3306,3307,5432,6379,8080,8443,27017]),
-        cg.pentestHeaders('http://localhost').catch(()=>null),
-      ]);
-      setScanResult({ ports: ps, headers: hd });
-    } catch(e) { setScanResult({error:e.message}); }
-    finally { setScanLoading(false); }
-  };
-
   const runCve = async () => {
+    if (!cveQuery.trim()) return;
     setCveLoading(true);
-    try { setCveResult(await cg.scanCve(cveQuery)); }
+    try { setCveResult(await cg.scanCve(cveQuery.trim())); }
     catch(e) { setCveResult({error:e.message}); }
     finally { setCveLoading(false); }
   };
 
   const runHunt = async () => {
+    if (!huntPath.trim()) return;
     setHuntLoading(true);
-    try { setHuntResults(await cg.kerriganHunt(huntPath)); }
+    try { setHuntResults(await cg.kerriganHunt(huntPath.trim())); }
     catch(e) { setHuntResults({error:e.message}); }
     finally { setHuntLoading(false); }
   };
 
-  const sevColor = s => s==='critical'?'bg-red-100 text-red-800':s==='high'?'bg-orange-100 text-orange-800':s==='medium'?'bg-yellow-100 text-yellow-800':'bg-blue-100 text-blue-800';
-
   return (
-    <div className="space-y-4">
-      {/* Security checks — live from main.js */}
-      <div className="bg-white rounded-2xl p-5 shadow-sm border border-gray-100">
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="text-lg font-bold text-gray-900">Live Security Checks</h3>
-          <button onClick={runDeepScan} disabled={scanLoading}
-            className="px-4 py-2 bg-red-500 text-white rounded-xl hover:bg-red-600 flex items-center text-sm disabled:opacity-50">
-            <Bug className="w-4 h-4 mr-2"/>{scanLoading?'Scanning localhost…':'Deep Scan localhost'}
-          </button>
-        </div>
-        <div className="space-y-2">
-          {(secChecks||[]).map((c,i) => (
-            <div key={i} className="flex items-center justify-between border border-gray-100 rounded-xl px-4 py-3">
-              <div className="flex items-center">
-                <div className={`w-2.5 h-2.5 rounded-full mr-3 ${c.status==='pass'?'bg-green-500':c.status==='warn'?'bg-yellow-500':'bg-red-500'}`}/>
-                <div>
-                  <span className="font-medium text-gray-900 text-sm">{c.name}</span>
-                  {c.detail && <p className="text-xs text-gray-500 mt-0.5">{c.detail}</p>}
-                </div>
-              </div>
-              <span className={`px-2 py-0.5 text-xs rounded-full flex-shrink-0 ml-3 ${c.status==='pass'?'bg-green-100 text-green-800':c.status==='warn'?'bg-yellow-100 text-yellow-800':'bg-red-100 text-red-800'}`}>{c.status}</span>
-            </div>
-          ))}
-          {(!secChecks||secChecks.length===0) && <div className="text-gray-400 text-sm py-6 text-center">Security checks loading…</div>}
-        </div>
-        {scanResult && !scanResult.error && (
-          <div className="mt-4 bg-gray-50 rounded-xl p-3">
-            <div className="text-xs font-semibold text-gray-600 mb-2">Deep Scan — localhost</div>
-            <div className="text-xs text-gray-500">{scanResult.ports?.open_count ?? 0} open ports · {scanResult.ports?.open?.map(p=>p.port).join(', ')||'none'}</div>
-            {scanResult.headers && (
-              <div className="text-xs text-gray-500 mt-1">
-                HTTP headers: {scanResult.headers.checks?.filter(c=>c.present).length ?? 0}/{scanResult.headers.checks?.length ?? 0} security headers present
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* NVD CVE Search */}
-      <div className="bg-white rounded-2xl p-5 shadow-sm border border-gray-100">
-        <h3 className="text-lg font-bold text-gray-900 mb-3 flex items-center gap-2">
-          <Search className="w-4 h-4 text-blue-500"/>NVD CVE Database Search
-        </h3>
+    <div className="space-y-6">
+      <Card title="NVD CVE search" icon={Search}>
         <div className="flex gap-2 mb-3">
-          <input value={cveQuery} onChange={e=>setCveQuery(e.target.value)}
-            onKeyDown={e=>e.key==='Enter'&&runCve()}
-            className="flex-1 px-3 py-2 border border-gray-200 rounded-lg text-sm"
-            placeholder="e.g. macos sequoia, apache, openssl…"/>
-          <button onClick={runCve} disabled={cveLoading}
-            className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm hover:bg-blue-700 disabled:opacity-50">
-            {cveLoading?'Fetching…':'Search NVD'}
-          </button>
+          <input value={cveQuery} onChange={e=>setCveQuery(e.target.value)} onKeyDown={e=>e.key==='Enter'&&runCve()}
+            className="flex-1 px-3 py-2 border border-gray-200 rounded-lg text-sm" placeholder="e.g. macos sequoia, openssl 3, apache"/>
+          <Btn onClick={runCve} disabled={cveLoading}>{cveLoading?'Searching…':'Search NVD'}</Btn>
         </div>
         {cveResult && !cveResult.error && (
           <div>
-            <div className="text-xs text-gray-400 mb-2">{cveResult.total} total results for "{cveResult.query}" — showing top {cveResult.vulns?.length}</div>
-            <div className="space-y-2 max-h-72 overflow-y-auto">
+            <div className="text-xs text-gray-400 mb-2">{cveResult.total} results for "{cveResult.query}" — top {cveResult.vulns?.length}</div>
+            <div className="space-y-2 max-h-96 overflow-y-auto">
               {cveResult.vulns?.map((v,i)=>(
                 <div key={i} className="flex items-start gap-3 p-3 bg-gray-50 rounded-lg">
-                  <span className={`px-2 py-0.5 text-xs rounded-full flex-shrink-0 font-mono ${sevColor(v.severity)}`}>{v.score}</span>
+                  <span className={`px-2 py-0.5 text-xs rounded-full flex-shrink-0 font-mono ${sevBadge(v.severity)}`}>{v.score}</span>
                   <div className="min-w-0">
-                    <div className="text-xs font-mono font-bold text-blue-700">{v.id}</div>
+                    <button onClick={()=>cg.openUrl && cg.openUrl(`https://nvd.nist.gov/vuln/detail/${v.id}`)} className="text-xs font-mono font-bold text-blue-700 hover:underline">{v.id}</button>
                     <div className="text-xs text-gray-600 mt-0.5">{v.description}</div>
                     <div className="text-xs text-gray-400 mt-0.5">{v.published}</div>
                   </div>
                 </div>
               ))}
-              {cveResult.vulns?.length === 0 && <div className="text-xs text-gray-400 text-center py-4">No CVEs found for this query</div>}
+              {cveResult.vulns?.length === 0 && <Empty>No CVEs found for this search</Empty>}
             </div>
           </div>
         )}
         {cveResult?.error && <div className="text-xs text-red-600 mt-2">{cveResult.error}</div>}
-      </div>
+      </Card>
 
-      <div className="bg-white rounded-2xl p-5 shadow-sm border border-gray-100">
-        <h3 className="text-lg font-bold text-gray-900 mb-3">AI Threat Hunter</h3>
-        <div className="flex gap-3 mb-4">
-          <input value={huntPath} onChange={e=>setHuntPath(e.target.value)}
-            className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm font-mono"
-            placeholder="Path to scan"/>
-          <button onClick={runHunt} disabled={huntLoading}
-            className="px-4 py-2 bg-red-500 text-white rounded-lg hover:bg-red-600 disabled:opacity-50 flex items-center text-sm">
-            <Search className="w-4 h-4 mr-2"/>{huntLoading?'Scanning…':'Hunt'}
-          </button>
+      <Card title="AI threat hunt" icon={Target}>
+        <p className="text-xs text-gray-500 mb-3">Kerrigan's ThreatHunter scans a folder for secrets, risky scripts and suspicious files. Start small — a whole home folder can take a while.</p>
+        <div className="flex gap-2 mb-4">
+          <input value={huntPath} onChange={e=>setHuntPath(e.target.value)} onKeyDown={e=>e.key==='Enter'&&runHunt()}
+            className="flex-1 px-3 py-2 border border-gray-200 rounded-lg text-sm font-mono" placeholder="Folder to scan, e.g. ~/Downloads"/>
+          <Btn kind="danger" onClick={runHunt} disabled={huntLoading}>{huntLoading?'Hunting…':'Hunt'}</Btn>
         </div>
         {huntResults && !huntResults.error && (
           <div>
-            <div className="flex items-center gap-4 mb-3">
-              <span className="text-sm font-medium text-gray-700">Risk Score: <span className="font-bold text-red-600">{huntResults.risk_score||0}</span></span>
-              <span className="text-sm text-gray-500">{huntResults.total||0} findings</span>
+            <div className="flex items-center gap-4 mb-3 text-sm">
+              <span className="text-gray-700">Risk score <span className="font-bold text-red-600">{huntResults.risk_score||0}</span></span>
+              <span className="text-gray-500">{huntResults.total||0} findings</span>
             </div>
-            <div className="space-y-2 max-h-64 overflow-y-auto">
+            <div className="space-y-2 max-h-96 overflow-y-auto">
               {(huntResults.findings||[]).map((f,i)=>(
-                <div key={i} className="flex items-start p-3 bg-gray-50 rounded-lg">
-                  <span className={`px-2 py-0.5 text-xs rounded-full mr-3 flex-shrink-0 ${sevColor(f.severity)}`}>{f.severity}</span>
-                  <div>
+                <div key={i} className="flex items-start gap-3 p-3 bg-gray-50 rounded-lg">
+                  <span className={`px-2 py-0.5 text-xs rounded-full flex-shrink-0 ${sevBadge(f.severity)}`}>{f.severity}</span>
+                  <div className="min-w-0">
                     <div className="text-sm font-medium text-gray-800">{f.category}</div>
-                    <div className="text-xs text-gray-500 font-mono">{f.path}</div>
+                    <div className="text-xs text-gray-500 font-mono truncate">{f.path}</div>
                     <div className="text-xs text-gray-600">{f.description}</div>
                   </div>
                 </div>
               ))}
+              {(huntResults.findings||[]).length === 0 && <Empty>Nothing suspicious found</Empty>}
             </div>
           </div>
         )}
         {huntResults?.error && <div className="text-sm text-red-600 bg-red-50 p-3 rounded-lg">{huntResults.error}</div>}
-      </div>
+      </Card>
     </div>
   );
 }
@@ -539,86 +605,69 @@ function AIPatcherView() {
 
   useEffect(()=>{
     const load = () => {
-      setLoading(true);
       (cg.patcherStatus ? cg.patcherStatus() : Promise.resolve(null))
-        .then(s=>setStatus(s)).catch(()=>setStatus(null))
+        .then(s=>setStatus(s && !s.error ? s : null)).catch(()=>setStatus(null))
         .finally(()=>setLoading(false));
     };
     load();
-    const t = setInterval(load, 30000);
+    const t = setInterval(load, 10000);
     return ()=>clearInterval(t);
   }, []);
 
-  const agents = [
-    ['Orchestrator','coordinating','Managing fuzzing campaigns'],
-    ['Seed Generator','running','Creating fuzzing inputs from kerrigan_db.sessions'],
-    ['Fuzzer Engine','running','AggressiveMutationFuzzer active'],
-    ['Program Model','analyzing','Building Kerrigan-Fantasma code context'],
-    ['Vuln Classifier', status?.db_crashes>0?'running':'idle', status?.db_crashes>0?`${status.db_crashes} crashes in DB`:'Awaiting findings'],
-    ['Patch Generator','running','Generating candidate fixes'],
-    ['Regression Tester','validating','Testing patch safety via kerrigan_db.sessions'],
-  ];
+  const fz = status || {};
+  const upt = s => s >= 3600 ? `${Math.floor(s/3600)}h ${Math.floor(s%3600/60)}m` : `${Math.floor(s/60)}m`;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
-          ['Training Examples', status?.stage4_examples ?? '…', 'text-blue-600', 'From kerrigan-fantasma/data/stage4/'],
-          ['Crashes Found', status?.db_crashes ?? '…', 'text-red-600', 'kerrigan_db.crashes'],
-          ['Sessions Run', status?.db_sessions ?? '…', 'text-purple-600', 'kerrigan_db.sessions'],
-          ['Adaptive Rules', status?.adaptive_rules ?? '…', 'text-green-600', 'adaptive_defense.jsonl'],
-        ].map(([label,val,color,sub],i)=>(
-          <div key={i} className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100 text-center">
-            {loading ? <div className="text-2xl font-bold text-gray-300 animate-pulse">…</div>
-              : <div className={`text-2xl font-bold ${color}`}>{val}</div>}
+          ['Training examples', fz.stage4_examples, 'text-blue-600', 'kerrigan-fantasma/data/stage4'],
+          ['Crashes found', fz.db_crashes, 'text-red-600', 'kerrigan_db.crashes'],
+          ['Fuzz sessions', fz.db_sessions, 'text-purple-600', 'kerrigan_db.sessions'],
+          ['Adaptive rules', fz.adaptive_rules, 'text-green-600', 'adaptive_defense.jsonl'],
+        ].map(([label,val,color,sub])=>(
+          <Card key={label} className="text-center">
+            <div className={`text-2xl font-bold ${loading ? 'text-gray-300' : color}`}>{loading ? '…' : (val ?? '—')}</div>
             <div className="text-sm font-medium text-gray-700">{label}</div>
             <div className="text-xs text-gray-400">{sub}</div>
-          </div>
+          </Card>
         ))}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="bg-white rounded-2xl p-5 shadow-sm border border-gray-100">
-          <h4 className="font-semibold text-gray-900 mb-3">Active AI Agents</h4>
-          <div className="space-y-2">
-            {agents.map(([name,st,task],i)=>(
-              <div key={i} className="flex items-center justify-between p-2.5 bg-gray-50 rounded-lg">
-                <div>
-                  <div className="font-medium text-gray-900 text-sm">{name}</div>
-                  <div className="text-xs text-gray-500">{task}</div>
-                </div>
-                <div className={`px-2 py-0.5 text-xs rounded-full flex-shrink-0 ml-2 ${st==='running'?'bg-green-100 text-green-800':['analyzing','coordinating','validating'].includes(st)?'bg-blue-100 text-blue-800':'bg-gray-100 text-gray-600'}`}>{st}</div>
-              </div>
-            ))}
-          </div>
-        </div>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <Card title="Background fuzzer" icon={Zap}
+              action={<span className={`px-2 py-0.5 text-xs rounded-full ${fz.fuzzer_running ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-600'}`}>{fz.fuzzer_running ? fz.fuzzer_phase : 'off'}</span>}>
+          {fz.fuzzer_running ? (
+            <div className="space-y-2 text-sm">
+              {[['Target', fz.fuzzer_target || '—'], ['Iterations', fz.fuzzer_iteration ?? 0], ['Crashes this session', fz.fuzzer_crashes ?? 0], ['Running for', upt(fz.fuzzer_uptime || 0)]].map(([k,v])=>(
+                <div key={k} className="flex justify-between"><span className="text-gray-600">{k}</span><span className="font-medium">{v}</span></div>
+              ))}
+              {fz.fuzzer_last_event && <div className="mt-2 bg-black rounded-lg p-3 font-mono text-xs text-green-400">{fz.fuzzer_last_event}</div>}
+            </div>
+          ) : (
+            <div className="text-sm text-gray-600">
+              The EvolutionaryLoop fuzzer is off. It compiles and runs AI-generated harnesses non-stop, so it is opt-in:
+              set <code className="font-mono text-xs bg-gray-100 px-1 rounded">CYBERGUARD_FUZZER=1</code> in <code className="font-mono text-xs bg-gray-100 px-1 rounded">.env</code> and restart.
+              {fz.fuzzer_last_event && <div className="text-xs text-red-600 mt-2">{fz.fuzzer_last_event}</div>}
+            </div>
+          )}
+        </Card>
 
-        <div className="bg-white rounded-2xl p-5 shadow-sm border border-gray-100">
-          <h4 className="font-semibold text-gray-900 mb-3">System Status</h4>
+        <Card title="Kerrigan status" icon={Activity}>
           <div className="space-y-2 text-sm">
             {[
-              ['Kerrigan AI', status?.kerrigan_available?'Online':'Offline (using Ollama)', status?.kerrigan_available?'text-green-600':'text-yellow-600'],
-              ['PQC Keys', status?.pqc_keys_exist?'Found in keys/':'Not found', status?.pqc_keys_exist?'text-green-600':'text-red-600'],
-              ['Training Data', status?.stage4_files>0?`${status.stage4_files} files ready`:'No files', status?.stage4_files>0?'text-green-600':'text-gray-400'],
-              ['Safety Gate', 'Overmind — active', 'text-green-600'],
-              ['PQC Backend', 'liboqs (ML-KEM-768)', 'text-blue-600'],
-            ].map(([k,v,c],i)=>(
-              <div key={i} className="flex justify-between items-center">
+              ['Kerrigan modules', status ? (fz.kerrigan_available ? 'Loaded' : 'Not loaded — check KERRIGAN_PATH') : 'Server offline', fz.kerrigan_available ? 'text-green-600' : 'text-yellow-600'],
+              ['PQC keys', fz.pqc_keys_exist ? 'Found in keys/' : 'Not found', fz.pqc_keys_exist ? 'text-green-600' : 'text-gray-500'],
+              ['Training data', fz.stage4_files > 0 ? `${fz.stage4_files} files ready` : 'No files', fz.stage4_files > 0 ? 'text-green-600' : 'text-gray-500'],
+              ['Total crashes in sessions', fz.total_crashes_found ?? '—', 'text-gray-900'],
+            ].map(([k,v,c])=>(
+              <div key={k} className="flex justify-between items-center gap-3">
                 <span className="text-gray-600">{k}</span>
-                <span className={`font-medium text-right ${c}`}>{loading?'…':v}</span>
+                <span className={`font-medium text-right ${c}`}>{loading ? '…' : v}</span>
               </div>
             ))}
           </div>
-
-          <div className="mt-4 bg-black rounded-xl p-3 font-mono text-xs leading-5">
-            <div className="text-cyan-400">[PATCHER] Multi-agent system active</div>
-            {status?.db_crashes>0 && <div className="text-red-400">[VULN] {status.db_crashes} crash(es) logged in kerrigan_db</div>}
-            {status?.adaptive_rules>0 && <div className="text-yellow-400">[ADAPT] {status.adaptive_rules} adaptive defense rules loaded</div>}
-            {status?.stage4_examples>0 && <div className="text-green-400">[TRAIN] {status.stage4_examples} training examples ready for RunPod</div>}
-            <div className="text-purple-400">[PQC] ML-KEM-768 keygen verified (liboqs)</div>
-            <div className="text-green-400">[OVERMIND] Safety gate — live weaponization blocked</div>
-          </div>
-        </div>
+        </Card>
       </div>
     </div>
   );
@@ -734,153 +783,204 @@ function CryptoAuditView() {
   );
 }
 
-// ── IDS/IPS ───────────────────────────────────────────────────────────────────
-function IDSIPSView({ threats }) {
-  const [hp, setHp]         = useState({ ssh: 0, web: 0, database: 0, total: 0, recent: [] });
-  const [hpLoading, setHpLoading] = useState(false);
-  const [ipLookup,  setIpLookup]  = useState({});  // ip -> result
-  const [ipLoading, setIpLoading] = useState({});  // ip -> bool
+// ── IDS / IPS ─────────────────────────────────────────────────────────────────
+const HONEYPOTS = [
+  ['ssh','SSH','2222',Shield], ['web','Web','8080',Globe], ['database','MySQL','3307',Database],
+  ['ftp','FTP','2121',FileText], ['smtp','SMTP','2525',Send], ['rdp','RDP','3389',Terminal],
+];
 
-  const lookupIp = async (ip) => {
-    if (ipLookup[ip] || ipLoading[ip]) return;
-    setIpLoading(l => ({...l, [ip]: true}));
+function IDSIPSView({ threats, kStatus }) {
+  const [hp, setHp]       = useState({ recent: [] });
+  const [fw, setFw]       = useState(null);
+  const [geo, setGeo]     = useState({});
+  const [busyIp, setBusy] = useState(null);
+  const f = (kStatus && kStatus.features) || {};
+
+  const loadHoneypot = () => cg.honeypotCounts && cg.honeypotCounts().then(d => setHp(d || { recent: [] })).catch(()=>{});
+  const loadFw = () => cg.firewallBlocked && cg.firewallBlocked().then(setFw).catch(()=>{});
+  useEffect(() => { loadHoneypot(); loadFw(); const t = setInterval(() => { loadHoneypot(); loadFw(); }, 15000); return () => clearInterval(t); }, []);
+
+  const lookup = async ip => {
+    if (geo[ip]) return;
+    setGeo(g => ({ ...g, [ip]: { loading: true } }));
     try {
-      const r = await fetch(`https://ipapi.co/${ip}/json/`);
-      const d = await r.json();
-      setIpLookup(l => ({...l, [ip]: {
-        country: d.country_name || '?',
-        city:    d.city || '',
-        org:     d.org || '',
-        flag:    d.country_code ? `https://flagcdn.com/16x12/${d.country_code.toLowerCase()}.png` : null,
-      }}));
-    } catch(e) {
-      setIpLookup(l => ({...l, [ip]: { country: 'Lookup failed', city:'', org:'' }}));
-    }
-    setIpLoading(l => ({...l, [ip]: false}));
+      const d = await (await fetch(`https://ipapi.co/${ip}/json/`)).json();
+      setGeo(g => ({ ...g, [ip]: { country: d.country_name || '?', city: d.city || '', org: d.org || '',
+        flag: d.country_code ? `https://flagcdn.com/16x12/${d.country_code.toLowerCase()}.png` : null } }));
+    } catch { setGeo(g => ({ ...g, [ip]: { country: 'Lookup failed' } })); }
   };
 
-  const loadHoneypot = () => {
-    setHpLoading(true);
-    const fn = window.cyberguard?.honeypotCounts;
-    (fn ? fn() : Promise.resolve({ ssh:0, web:0, database:0, total:0, recent:[] }))
-      .then(d => { setHp(d||{}); setHpLoading(false); })
-      .catch(() => setHpLoading(false));
+  const unblock = async ip => {
+    if (!window.confirm(`Unblock ${ip}?`)) return;
+    setBusy(ip);
+    try { await cg.firewallUnblock(ip); await loadFw(); } finally { setBusy(null); }
   };
 
-  useEffect(() => { loadHoneypot(); const t = setInterval(loadHoneypot, 15000); return () => clearInterval(t); }, []);
-
-  const hpColor = n => n > 0 ? 'text-red-600 font-bold' : 'text-gray-400';
-  const severityClass = s => s==='critical'?'bg-red-200 text-red-800':s==='high'?'bg-orange-100 text-orange-700':'bg-yellow-100 text-yellow-700';
+  const shown = HONEYPOTS.filter(([k]) => ['ssh','web','database'].includes(k) || f.honeypot_extra || hp[k] > 0);
+  const isPrivate = ip => /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1|fe80:)/.test(ip || '');
 
   return (
-    <div className="space-y-4">
-      {/* Honeypot stat cards */}
-      <div className="grid grid-cols-3 gap-4">
-        {[['SSH Honeypot','Port 2222',hp.ssh,'text-purple-500',Shield],
-          ['Web Honeypot','Port 8080',hp.web,'text-blue-500',Network],
-          ['DB Honeypot','Port 3307',hp.database,'text-orange-500',Database]
-        ].map(([label,sub,count,c,Icon],i)=>(
-          <div key={i} className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100">
-            <div className="flex items-center justify-between mb-2">
-              <Icon className={`w-6 h-6 ${c}`}/>
-              {hpLoading && <div className="w-2 h-2 bg-blue-400 rounded-full animate-pulse"/>}
-            </div>
-            <div className={`text-2xl font-bold ${count>0?'text-red-600':'text-gray-300'}`}>{count}</div>
-            <div className="text-sm font-medium text-gray-700">{label}</div>
-            <div className="text-xs text-gray-400">{sub}</div>
-          </div>
+    <div className="space-y-6">
+      <div className={`grid gap-4 ${shown.length > 3 ? 'grid-cols-3 lg:grid-cols-6' : 'grid-cols-3'}`}>
+        {shown.map(([k, label, port, Icon]) => (
+          <Card key={k}>
+            <Icon className="w-5 h-5 text-gray-400 mb-2"/>
+            <div className={`text-2xl font-bold ${hp[k] > 0 ? 'text-red-600' : 'text-gray-300'}`}>{hp[k] || 0}</div>
+            <div className="text-sm font-medium text-gray-700">{label} honeypot</div>
+            <div className="text-xs text-gray-400">port {port}</div>
+          </Card>
         ))}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Live threat detections */}
-        <div className="bg-white rounded-2xl p-5 shadow-sm border border-gray-100">
-          <div className="flex items-center mb-3">
-            <AlertTriangle className="w-5 h-5 text-red-600 mr-2"/>
-            <h4 className="font-semibold text-red-800">Threat Detections ({threats.length})</h4>
-          </div>
-          <div className="space-y-2 max-h-56 overflow-y-auto">
-            {threats.length===0
-              ? <div className="text-sm text-gray-400">No active threats detected</div>
-              : threats.slice(0,15).map((t,i)=>(
-                <div key={i} className="text-sm bg-red-50 rounded-lg p-2">
-                  <div className="flex justify-between items-start gap-2">
-                    <span className="font-medium text-red-800">{t.type||t.description||'Unknown'}</span>
-                    <span className={`text-xs px-1.5 py-0.5 rounded-full flex-shrink-0 ${severityClass(t.severity)}`}>{t.severity||'low'}</span>
-                  </div>
-                  {t.detail && <div className="text-xs text-red-500 mt-0.5 truncate">{t.detail}</div>}
-                  {t.source && <div className="text-xs text-gray-400 font-mono mt-0.5">{t.source}</div>}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <Card title={`Detections (${threats.length})`} icon={AlertTriangle}>
+          <div className="space-y-2 max-h-80 overflow-y-auto">
+            {threats.length === 0 ? <Empty>No threats detected</Empty> : threats.slice(0, 30).map((t, i) => (
+              <div key={i} className="bg-gray-50 rounded-lg p-2">
+                <div className="flex justify-between items-start gap-2">
+                  <span className="text-sm font-medium text-gray-900">{t.type || 'Detection'}</span>
+                  <span className={`text-xs px-2 py-0.5 rounded-full flex-shrink-0 ${sevBadge(t.severity)}`}>{t.severity || 'low'}</span>
                 </div>
-              ))
-            }
+                {t.detail && <div className="text-xs text-gray-600 mt-0.5">{t.detail}</div>}
+                <div className="text-xs text-gray-400 mt-0.5">{t.source ? <span className="font-mono">{t.source}</span> : null} {ago(t.timestamp)}</div>
+              </div>
+            ))}
           </div>
-        </div>
+        </Card>
 
-        {/* Live honeypot event feed */}
-        <div className="bg-white rounded-2xl p-5 shadow-sm border border-gray-100">
-          <div className="flex items-center justify-between mb-3">
-            <h4 className="font-semibold text-gray-900">Honeypot Event Feed</h4>
-            <button onClick={loadHoneypot} className="text-xs text-blue-600 hover:underline">Refresh</button>
-          </div>
-          <div className="space-y-2 max-h-56 overflow-y-auto">
-            {(!hp.recent || hp.recent.length===0)
-              ? <div className="text-sm text-gray-400">No honeypot hits yet — listening on ports 2222, 8080, 3307</div>
-              : hp.recent.map((e,i)=>(
-                <div key={i} className="text-sm bg-gray-50 rounded-lg p-2">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${e.honeypot_type==='ssh'?'bg-purple-100 text-purple-700':e.honeypot_type==='web'?'bg-blue-100 text-blue-700':'bg-orange-100 text-orange-700'}`}>
-                      {e.honeypot_type?.toUpperCase()}
-                    </span>
-                    <span className="font-mono text-red-600 text-xs flex-1">{e.attacker_ip}:{e.attacker_port}</span>
-                    <span className="text-xs text-gray-400">{e.created_at ? new Date(e.created_at).toLocaleTimeString() : ''}</span>
-                    {e.attacker_ip !== '127.0.0.1' && (
-                      <button onClick={()=>lookupIp(e.attacker_ip)}
-                        disabled={ipLoading[e.attacker_ip]}
-                        className="text-xs px-2 py-0.5 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50 flex-shrink-0">
-                        {ipLoading[e.attacker_ip] ? '…' : 'Lookup'}
-                      </button>
-                    )}
-                  </div>
-                  {e.payload && <div className="text-xs text-gray-500 mt-1 truncate font-mono">{e.payload}</div>}
-                  {ipLookup[e.attacker_ip] && (
-                    <div className="mt-1.5 flex items-center gap-2 px-2 py-1.5 bg-white border border-gray-200 rounded-lg">
-                      {ipLookup[e.attacker_ip].flag && <img src={ipLookup[e.attacker_ip].flag} alt="" className="flex-shrink-0"/>}
-                      <div className="text-xs">
-                        <span className="font-medium text-gray-800">{ipLookup[e.attacker_ip].country}</span>
-                        {ipLookup[e.attacker_ip].city && <span className="text-gray-500"> · {ipLookup[e.attacker_ip].city}</span>}
-                        {ipLookup[e.attacker_ip].org && <div className="text-gray-400 truncate">{ipLookup[e.attacker_ip].org}</div>}
-                      </div>
-                    </div>
+        <Card title="Honeypot events" icon={Eye} action={<button onClick={loadHoneypot} className="text-xs text-blue-600 hover:underline">Refresh</button>}>
+          <div className="space-y-2 max-h-80 overflow-y-auto">
+            {(!hp.recent || hp.recent.length === 0) ? <Empty>No hits yet</Empty> : hp.recent.map((e, i) => (
+              <div key={i} className="bg-gray-50 rounded-lg p-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs px-2 py-0.5 rounded-full bg-purple-100 text-purple-700 font-medium">{String(e.honeypot_type || '').toUpperCase()}</span>
+                  <span className="font-mono text-red-600 text-xs flex-1">{e.attacker_ip}:{e.attacker_port}</span>
+                  <span className="text-xs text-gray-400">{e.created_at ? new Date(e.created_at).toLocaleTimeString() : ''}</span>
+                  {!isPrivate(e.attacker_ip) && (
+                    <button onClick={()=>lookup(e.attacker_ip)} className="text-xs text-blue-600 hover:underline flex-shrink-0">Locate</button>
                   )}
                 </div>
-              ))
-            }
+                {e.payload && <div className="text-xs text-gray-500 mt-1 truncate font-mono">{e.payload}</div>}
+                {geo[e.attacker_ip] && (
+                  <div className="mt-1 flex items-center gap-2 text-xs text-gray-600">
+                    {geo[e.attacker_ip].flag && <img src={geo[e.attacker_ip].flag} alt=""/>}
+                    {geo[e.attacker_ip].loading ? '…' : [geo[e.attacker_ip].country, geo[e.attacker_ip].city, geo[e.attacker_ip].org].filter(Boolean).join(' · ')}
+                  </div>
+                )}
+              </div>
+            ))}
           </div>
-          <div className="mt-3 p-2 bg-yellow-50 rounded text-xs text-yellow-800">
-            <strong>Overmind Gate:</strong> Blocking live weaponization · All hits saved to Kerrigan memory
-          </div>
-        </div>
+        </Card>
       </div>
 
-      {/* IDS Rules */}
-      <div className="bg-white rounded-2xl p-5 shadow-sm border border-gray-100">
-        <h4 className="font-semibold text-gray-900 mb-4">Active IDS Rules</h4>
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
-          {['SQL injection pattern detection','Cross-site scripting (XSS) prevention',
-            'Buffer overflow signature matching','Suspicious outbound connections',
-            'Lateral movement detection','Privilege escalation monitoring',
-            'PQC key exposure detection','Distillation attack rate limiting',
-            'SSH brute force detection (port 2222)','Web exploit probe detection (port 8080)',
-            'MySQL honeypot handshake capture (port 3307)','Honeypot hit → Kerrigan memory pipeline'
-          ].map((rule,i)=>(
-            <div key={i} className="flex items-center justify-between p-2 bg-gray-50 rounded-lg">
-              <span className="text-sm text-gray-700">{rule}</span>
-              <div className="w-2 h-2 bg-green-400 rounded-full flex-shrink-0"/>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <Card title="Protection" icon={Shield}>
+          <div className="space-y-3 text-sm">
+            {[
+              ['Honeypots listen on', f.honeypot_bind || '—', f.honeypot_bind === '127.0.0.1' ? 'This Mac only. Set HONEYPOT_BIND=0.0.0.0 on an isolated VM to catch outside traffic.' : 'Reachable from the network.'],
+              ['Extra honeypots', f.honeypot_extra ? 'FTP, SMTP, RDP on' : 'off', f.honeypot_extra ? '' : 'HONEYPOT_EXTRA=1 adds FTP 2121, SMTP 2525, RDP 3389.'],
+              ['Auto-block in pf', f.autoblock ? 'on' : 'off', f.autoblock ? (f.pf_helper ? 'Public attacker IPs are blocked; private and loopback never are.' : 'Run sudo bash setup_pf.sh first.') : 'Run setup_pf.sh, then set CYBERGUARD_AUTOBLOCK=1.'],
+              ['Email alerts', f.email_alerts ? 'on' : 'off', f.email_alerts ? 'First hit from each new IP.' : 'Set ALERT_EMAIL and RESEND_API_KEY.'],
+            ].map(([k, v, hint]) => (
+              <div key={k}>
+                <div className="flex justify-between"><span className="text-gray-600">{k}</span><span className="font-medium">{v}</span></div>
+                {hint && <div className="text-xs text-gray-400">{hint}</div>}
+              </div>
+            ))}
+          </div>
+        </Card>
+
+        <Card title={`Blocked in pf${fw && fw.pf_active ? ` (${fw.blocked_count})` : ''}`} icon={Ban} action={<button onClick={loadFw} className="text-xs text-blue-600 hover:underline">Refresh</button>}>
+          {!fw ? <Empty>Loading…</Empty> : !fw.pf_active ? (
+            <div className="text-sm text-gray-500">{fw.error || 'pf helper not installed — run sudo bash setup_pf.sh'}</div>
+          ) : fw.blocked_ips.length === 0 ? <Empty>Nothing blocked</Empty> : (
+            <div className="space-y-1 max-h-64 overflow-y-auto">
+              {fw.blocked_ips.map(ip => (
+                <div key={ip} className="flex items-center justify-between p-2 bg-gray-50 rounded-lg">
+                  <span className="font-mono text-xs text-gray-800">{ip}</span>
+                  <button onClick={()=>unblock(ip)} disabled={busyIp===ip} className="text-xs text-red-600 hover:underline disabled:opacity-50">{busyIp===ip ? '…' : 'Unblock'}</button>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
+          )}
+        </Card>
       </div>
+
+      <DetectionsCard/>
     </div>
+  );
+}
+
+// Detection pack (src/detections): real rules, threat profiles and live matches.
+function DetectionsCard() {
+  const [threats, setThreats] = useState([]);
+  const [rules,   setRules]   = useState([]);
+  const [matches, setMatches] = useState([]);
+  const [err,     setErr]     = useState('');
+  const [open,    setOpen]    = useState(null);
+  const load = () => {
+    if (!cg.detectionsThreats) return;
+    Promise.all([cg.detectionsThreats(), cg.detectionsRules(), cg.detectionsMatches(30)]).then(([t, r, m]) => {
+      setErr((t && t.error) || '');
+      setThreats((t && t.threats) || []); setRules((r && r.rules) || []); setMatches((m && m.matches) || []);
+    }).catch(e => setErr(e.message));
+  };
+  useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, []);
+
+  return (
+    <Card title={`Detection rules${rules.length ? ` (${rules.length})` : ''}`} icon={Filter}
+          action={<span className="text-xs text-gray-400">matched against every honeypot hit</span>}>
+      {err ? <div className="text-sm text-gray-500">{err}</div> : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="space-y-2">
+            <div className="text-xs font-medium text-gray-400 uppercase tracking-wide">Threat profiles</div>
+            {threats.length === 0 ? <Empty>No profiles loaded</Empty> : threats.map(t => (
+              <div key={t.id} className="bg-gray-50 rounded-lg">
+                <button onClick={()=>setOpen(open===t.id?null:t.id)} className="w-full flex items-center gap-3 p-3 text-left">
+                  <span className="flex-1 min-w-0">
+                    <span className="text-sm font-medium text-gray-900">{t.name}</span>
+                    <span className="block text-xs text-gray-500">{t.indicator_count} indicators · {t.behavior_count} behaviours{t.attack && t.attack.length ? ` · ${t.attack.slice(0, 4).join(', ')}` : ''}</span>
+                  </span>
+                  <ChevronRight className="w-4 h-4 text-gray-400"/>
+                </button>
+                {open === t.id && (
+                  <div className="px-3 pb-3 text-xs text-gray-600 space-y-2">
+                    {t.summary && <div>{t.summary}</div>}
+                    {t.response && t.response.length > 0 && (
+                      <div><div className="font-medium text-gray-800">If it fires</div>
+                        {t.response.map((r, i) => <div key={i}>{i + 1}. {typeof r === 'string' ? r : (r.step || r.action || JSON.stringify(r))}</div>)}</div>
+                    )}
+                    {rules.filter(r => r.threat === t.id).map(r => (
+                      <div key={r.rule_id} className="flex items-center gap-2">
+                        <span className={`px-2 py-0.5 rounded-full ${sevBadge(r.severity)}`}>{r.severity}</span>
+                        <span className="font-mono">{r.rule_id}</span><span className="text-gray-400">{r.layer} · {r.kind}{r.host_only ? ' · host only' : ''}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="space-y-2">
+            <div className="text-xs font-medium text-gray-400 uppercase tracking-wide">Recent matches</div>
+            {matches.length === 0 ? <Empty>No rule has fired yet</Empty> : (
+              <div className="space-y-2 max-h-80 overflow-y-auto">
+                {matches.map((m, i) => (
+                  <div key={i} className="p-2 bg-gray-50 rounded-lg">
+                    <div className="flex items-center gap-2">
+                      <span className={`px-2 py-0.5 text-xs rounded-full ${sevBadge(m.severity)}`}>{m.severity}</span>
+                      <span className="text-sm font-medium text-gray-900 flex-1 min-w-0 truncate">{m.title}</span>
+                      <span className="text-xs text-gray-400">{ago(m.ts)}</span>
+                    </div>
+                    <div className="text-xs text-gray-500 font-mono truncate mt-0.5">{m.attacker_ip} · {m.rule_id} · {m.matched_value}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </Card>
   );
 }
 
@@ -1627,8 +1727,33 @@ function PracticeRangeView() {
   );
 }
 
-// ── System Hardening ──────────────────────────────────────────────────────────
-function HardeningView() {
+// ── Hardening ─────────────────────────────────────────────────────────────────
+const issueKeys = report => (report && report.items || []).filter(i => i.severity !== 'info').map(i => i.check);
+
+function reportMarkdown(report, checks) {
+  const when = new Date((report.created || Date.now() / 1000) * 1000).toLocaleString();
+  const lines = [`# CyberGuard hardening report`, ``, `Scanned ${when} on ${report.platform}.`, ``];
+  const issues = (report.items || []).filter(i => i.severity !== 'info');
+  lines.push(`## Issues (${issues.length})`, ``);
+  if (!issues.length) lines.push('None found.', '');
+  for (const i of issues) {
+    lines.push(`### [${i.severity}] ${i.description}`);
+    if (i.explanation) lines.push('', i.explanation);
+    if (i.recommendation) lines.push('', `Recommendation: ${i.recommendation}`);
+    if (i.fix) lines.push('', i.fix.kind === 'auto' ? `Fix: ${i.fix.title} — \`${i.fix.command}\`` : `How to fix: ${i.fix.steps}`);
+    lines.push('');
+  }
+  if (checks && checks.length) {
+    lines.push(`## Quick checks`, '');
+    for (const c of checks) lines.push(`- ${c.status.toUpperCase()} — ${c.name}: ${c.detail}`);
+    lines.push('');
+  }
+  const ok = (report.items || []).filter(i => i.severity === 'info');
+  if (ok.length) { lines.push(`## Passing (${ok.length})`, ''); for (const i of ok) lines.push(`- ${i.description}`); }
+  return lines.join('\n');
+}
+
+function HardeningView({ secChecks, onScanned }) {
   const [report,  setReport]  = useState(null);
   const [hist,    setHist]    = useState({ scans: [], fixes: [] });
   const [busy,    setBusy]    = useState(false);
@@ -1637,6 +1762,7 @@ function HardeningView() {
   const [results, setResults] = useState({});
   const [showOk,  setShowOk]  = useState(false);
   const [error,   setError]   = useState('');
+  const [every,   setEvery]   = useState(localStorage.getItem('cg.rescanHours') || '0');
 
   const loadHistory = async () => { if (cg.hardeningHistory) { const h = await cg.hardeningHistory(); if (h && !h.error) setHist(h); } };
   useEffect(() => { loadHistory(); }, []);
@@ -1647,8 +1773,9 @@ function HardeningView() {
     try {
       const r = await cg.hardeningScan({ explain: useAI });
       if (!r || r.error) setError((r && r.error) || 'No response — is the Kerrigan server running?');
-      else setReport(r);
+      else { setReport(r); localStorage.setItem('cg.lastIssues', JSON.stringify(issueKeys(r))); }
       await loadHistory();
+      onScanned && onScanned();
     } finally { setBusy(false); }
   };
 
@@ -1663,10 +1790,21 @@ function HardeningView() {
       const r = await cg.hardeningFix(report.scan_id, item.check);
       setResults(x => ({ ...x, [item.check]: r || { ok: false, error: 'No response' } }));
       await loadHistory();
+      onScanned && onScanned();
     } finally { setFixing(null); }
   };
 
-  const sevColor = s => s==='critical'?'bg-red-100 text-red-800':s==='high'?'bg-orange-100 text-orange-700':s==='medium'?'bg-yellow-100 text-yellow-700':s==='low'?'bg-blue-100 text-blue-800':'bg-gray-100 text-gray-700';
+  const setSchedule = v => { setEvery(v); localStorage.setItem('cg.rescanHours', v); window.dispatchEvent(new Event('cg-rescan-changed')); };
+
+  const exportReport = () => {
+    const md = reportMarkdown(report, secChecks);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([md], { type: 'text/markdown' }));
+    a.download = `cyberguard-hardening-${new Date().toISOString().slice(0, 10)}.md`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  };
+
   const items  = (report && report.items) || [];
   const issues = items.filter(i => i.severity !== 'info');
   const okList = items.filter(i => i.severity === 'info');
@@ -1674,45 +1812,47 @@ function HardeningView() {
 
   return (
     <div className="space-y-6">
-      <div className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100">
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
-            <Wrench className="w-4 h-4 text-green-600"/>System Hardening
-          </h3>
-          <div className="flex items-center gap-2">
-            <label className="flex items-center gap-2 text-xs text-gray-600">
-              <input type="checkbox" checked={useAI} onChange={e=>setUseAI(e.target.checked)}/>Explain with Kerrigan
-            </label>
-            <button onClick={runScan} disabled={busy}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm disabled:opacity-50">
-              {busy ? 'Scanning… (updates check can take a minute)' : 'Scan this machine'}
-            </button>
+      <Card>
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h3 className="font-semibold text-gray-900 mb-1">Full scan</h3>
+            <p className="text-sm text-gray-600">
+              Network-exposed ports, SSH settings, insecure services, pending updates, firewall and disk encryption.
+              Fixes run one at a time, only when you confirm; your password goes to the system's own dialog, never to CyberGuard.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 flex-shrink-0">
+            {report && <Btn kind="ghost" onClick={exportReport}><Download className="w-4 h-4 inline mr-1"/>Export</Btn>}
+            <Btn onClick={runScan} disabled={busy}>{busy ? 'Scanning…' : 'Scan this machine'}</Btn>
           </div>
         </div>
-        <div className="text-sm text-gray-600">
-          Checks network-exposed ports, SSH settings, insecure services, pending updates, firewall and disk encryption.
-          Fixes run one at a time, only when you confirm, and your password goes to the system's own dialog — never to CyberGuard.
+        <div className="flex items-center gap-4 mt-4 text-xs text-gray-600 flex-wrap">
+          <label className="flex items-center gap-2"><input type="checkbox" checked={useAI} onChange={e=>setUseAI(e.target.checked)}/>Explain issues with Kerrigan</label>
+          <label className="flex items-center gap-2">Re-scan automatically
+            <select value={every} onChange={e=>setSchedule(e.target.value)} className="border border-gray-200 rounded-lg px-2 py-1 text-xs">
+              <option value="0">off</option><option value="6">every 6 hours</option><option value="24">daily</option>
+            </select>
+          </label>
+          {busy && <span className="text-gray-400">The updates check can take a minute.</span>}
         </div>
         {error && <div className="text-xs text-red-600 mt-3">{error}</div>}
         {report && (
-          <div className="flex items-center gap-2 mt-3 text-xs text-gray-600">
-            {['critical','high','medium','low'].map(s => report.counts[s] ? (
-              <span key={s} className={`px-2 py-0.5 rounded-full ${sevColor(s)}`}>{report.counts[s]} {s}</span>) : null)}
+          <div className="flex items-center gap-2 mt-3 text-xs text-gray-600 flex-wrap">
+            {['critical','high','medium','low'].map(s => report.counts[s] ? <span key={s} className={`px-2 py-0.5 rounded-full ${sevBadge(s)}`}>{report.counts[s]} {s}</span> : null)}
             {issues.length === 0 && <span className="px-2 py-0.5 rounded-full bg-green-100 text-green-800">No issues found</span>}
             <span className="text-gray-400">{report.ai_model ? `Explained by ${report.ai_model}` : report.ai_error ? `AI unavailable: ${report.ai_error}` : ''}</span>
           </div>
         )}
-      </div>
+      </Card>
 
       {issues.length > 0 && (
-        <div className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100">
-          <h3 className="text-lg font-bold text-gray-900 mb-3">Issues — most serious first</h3>
+        <Card title="Issues — most serious first" icon={AlertTriangle}>
           <div className="space-y-2">
             {issues.map(i => {
               const r = results[i.check];
               return (
                 <div key={i.check} className="flex items-start gap-3 p-3 bg-gray-50 rounded-lg">
-                  <span className={`px-2 py-0.5 text-xs rounded-full flex-shrink-0 ${sevColor(i.severity)}`}>{i.severity}</span>
+                  <span className={`px-2 py-0.5 text-xs rounded-full flex-shrink-0 ${sevBadge(i.severity)}`}>{i.severity}</span>
                   <div className="flex-1 min-w-0">
                     <div className="text-sm font-medium text-gray-900">{i.description}</div>
                     {i.explanation && <div className="text-xs text-gray-600 mt-1">{i.explanation}</div>}
@@ -1727,39 +1867,49 @@ function HardeningView() {
                     )}
                   </div>
                   {i.fix && i.fix.kind === 'auto' && !(r && r.verified) && (
-                    <button onClick={()=>runFix(i)} disabled={!!fixing}
-                      className="px-3 py-2 bg-white border border-gray-200 text-gray-700 rounded-lg text-xs flex-shrink-0 hover:bg-gray-100 disabled:opacity-50">
-                      {fixing === i.check ? 'Fixing…' : 'Fix'}
-                    </button>
+                    <Btn kind="ghost" onClick={()=>runFix(i)} disabled={!!fixing} className="flex-shrink-0">{fixing === i.check ? 'Fixing…' : 'Fix'}</Btn>
                   )}
                 </div>
               );
             })}
           </div>
-        </div>
+        </Card>
       )}
 
+      <Card title="Quick checks" icon={CheckCircle} action={<span className="text-xs text-gray-400">instant, no admin rights</span>}>
+        {(!secChecks || !secChecks.length) ? <Empty>Running…</Empty> : (
+          <div className="space-y-2">
+            {secChecks.map(c => (
+              <div key={c.id || c.name} className="flex items-center gap-3 p-3 bg-gray-50 rounded-lg">
+                <span className={`w-2 h-2 rounded-full flex-shrink-0 ${statusDot(c.status)}`}/>
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-medium text-gray-900">{c.name}</div>
+                  <div className="text-xs text-gray-500">{c.detail}{c.status !== 'pass' && c.fix ? ` — ${c.fix}` : ''}</div>
+                </div>
+                <span className={`px-2 py-0.5 text-xs rounded-full flex-shrink-0 ${statusBadge(c.status)}`}>{c.status}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+
       {okList.length > 0 && (
-        <div className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100">
+        <Card>
           <button onClick={()=>setShowOk(v=>!v)} className="text-sm font-medium text-gray-700">
-            {showOk ? 'Hide' : 'Show'} {okList.length} passing check{okList.length===1?'':'s'}
+            {showOk ? 'Hide' : 'Show'} {okList.length} passing scan check{okList.length===1?'':'s'}
           </button>
-          {showOk && (
-            <div className="space-y-2 mt-3">
-              {okList.map(i => <div key={i.check} className="text-xs text-gray-600 p-2 bg-gray-50 rounded-lg">{i.description}</div>)}
-            </div>
-          )}
-        </div>
+          {showOk && <div className="space-y-2 mt-3">{okList.map(i => <div key={i.check} className="text-xs text-gray-600 p-2 bg-gray-50 rounded-lg">{i.description}</div>)}</div>}
+        </Card>
       )}
 
       {hist.scans.length > 0 && (
-        <div className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100">
-          <h3 className="text-lg font-bold text-gray-900 mb-3">History</h3>
+        <Card title="History" icon={FileText}>
           <div className="space-y-2">
             {hist.scans.slice(0, 8).map(s => (
-              <div key={s.scan_id} className="flex items-center gap-3 text-xs text-gray-600">
+              <div key={s.scan_id} className="flex items-center gap-3 text-xs text-gray-600 flex-wrap">
                 <span className="text-gray-400 font-mono">{when(s.created)}</span>
-                {['critical','high','medium','low'].map(k => s.counts[k] ? <span key={k} className={`px-2 py-0.5 rounded-full ${sevColor(k)}`}>{s.counts[k]} {k}</span> : null)}
+                {['critical','high','medium','low'].map(k => s.counts[k] ? <span key={k} className={`px-2 py-0.5 rounded-full ${sevBadge(k)}`}>{s.counts[k]} {k}</span> : null)}
+                {!['critical','high','medium','low'].some(k => s.counts[k]) && <span className="px-2 py-0.5 rounded-full bg-green-100 text-green-800">clean</span>}
               </div>
             ))}
             {hist.fixes.slice(0, 8).map((f, n) => (
@@ -1769,163 +1919,395 @@ function HardeningView() {
               </div>
             ))}
           </div>
-        </div>
+        </Card>
       )}
     </div>
   );
 }
 
-// ── Module config (all static class names so Tailwind JIT detects them) ───────
-const MODULES = [
-  {id:'dashboard',       label:'Dashboard',           Icon:Activity,      bg:'bg-blue-50',   txt:'text-blue-700',   bdr:'border-blue-200',   ico:'text-blue-600'  },
-  {id:'threat-intel',    label:'Threat Intel',         Icon:Eye,           bg:'bg-red-50',    txt:'text-red-700',    bdr:'border-red-200',    ico:'text-red-600'   },
-  {id:'ai-assistant',    label:'AI Assistant',         Icon:MessageSquare, bg:'bg-indigo-50', txt:'text-indigo-700', bdr:'border-indigo-200', ico:'text-indigo-600'},
-  {id:'ai-patcher',      label:'AI Auto-Patcher',      Icon:Zap,           bg:'bg-cyan-50',   txt:'text-cyan-700',   bdr:'border-cyan-200',   ico:'text-cyan-600'  },
-  {id:'packet-analyzer', label:'Packet Analysis',      Icon:Network,       bg:'bg-green-50',  txt:'text-green-700',  bdr:'border-green-200',  ico:'text-green-600' },
-  {id:'hardening',       label:'Hardening',            Icon:Wrench,        bg:'bg-green-50',  txt:'text-green-700',  bdr:'border-green-200',  ico:'text-green-600' },
-  {id:'vuln-scanner',    label:'Vuln Scanner',         Icon:Bug,           bg:'bg-red-50',    txt:'text-red-700',    bdr:'border-red-200',    ico:'text-red-600'   },
-  {id:'pen-testing',     label:'Penetration Testing',  Icon:Target,        bg:'bg-purple-50', txt:'text-purple-700', bdr:'border-purple-200', ico:'text-purple-600'},
-  {id:'practice-range',  label:'Practice Range',       Icon:Play,          bg:'bg-purple-50', txt:'text-purple-700', bdr:'border-purple-200', ico:'text-purple-600'},
-  {id:'crypto-audit',    label:'Crypto Audit',         Icon:Lock,          bg:'bg-yellow-50', txt:'text-yellow-700', bdr:'border-yellow-200', ico:'text-yellow-600'},
-  {id:'ids-ips',         label:'IDS / IPS',            Icon:Shield,        bg:'bg-orange-50', txt:'text-orange-700', bdr:'border-orange-200', ico:'text-orange-600'},
-  {id:'forensics',       label:'Forensics',            Icon:Search,        bg:'bg-pink-50',   txt:'text-pink-700',   bdr:'border-pink-200',   ico:'text-pink-600'  },
-  {id:'network-map',     label:'Network Map',          Icon:MapIcon,       bg:'bg-teal-50',   txt:'text-teal-700',   bdr:'border-teal-200',   ico:'text-teal-600'  },
-];
+// ── Lookup (IP / URL / file / breach) ─────────────────────────────────────────
+const VERDICT = {
+  malicious: 'bg-red-100 text-red-800', suspicious: 'bg-yellow-100 text-yellow-800', clean: 'bg-green-100 text-green-800',
+  unknown: 'bg-gray-100 text-gray-700', pending: 'bg-blue-100 text-blue-800',
+};
 
-// ── Root App ──────────────────────────────────────────────────────────────────
-// ── Honeypot Toast Notifications ──────────────────────────────────────────────
-function HoneypotToasts() {
-  const [toasts, setToasts] = useState([]);
+function LookupView({ go }) {
+  const [tab, setTab]       = useState('ip');
+  const [value, setValue]   = useState('');
+  const [result, setResult] = useState(null);
+  const [busy, setBusy]     = useState(false);
+  const [keys, setKeys]     = useState([]);
+  useEffect(() => { cg.credConfigured && cg.credConfigured().then(k => setKeys(k || [])).catch(()=>{}); }, []);
 
-  useEffect(() => {
-    if (!cg.onHoneypotHit) return;
-    cg.onHoneypotHit(hit => {
-      const id = Date.now();
-      const icon = hit.type === 'ssh' ? '🔐' : hit.type === 'web' ? '🌐' : '🗄️';
-      const label = hit.type === 'ssh' ? 'SSH Honeypot' : hit.type === 'web' ? 'Web Honeypot' : 'DB Honeypot';
-      setToasts(t => [...t, { id, icon, label, ip: hit.ip, payload: hit.payload }]);
-      setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), 8000);
-    });
-    return () => cg.off && cg.off('honeypot-hit');
-  }, []);
+  const TABS = [
+    { id:'ip',       label:'IP address', placeholder:'e.g. 185.220.101.45', needs:['abuseipdb','virustotal'], note:'The local blocklist is always checked; AbuseIPDB and VirusTotal add detail when their keys are set.', run: v => cg.scanIP(v) },
+    { id:'url',      label:'URL',        placeholder:'https://example.com/login', needs:['virustotal','safebrowsing'], note:'Checked with VirusTotal and Google Safe Browsing.', run: v => cg.scanURL(v) },
+    { id:'file',     label:'File',       placeholder:'', needs:['virustotal'], note:'Only the file\'s SHA-256 hash is sent to VirusTotal, never the file itself.', run: () => cg.scanFile() },
+    { id:'email',    label:'Email breach', placeholder:'you@example.com', needs:['hibp'], note:'Checked against Have I Been Pwned.', run: v => cg.checkEmailBreach(v) },
+    { id:'password', label:'Password breach', placeholder:'password to check', needs:[], note:'Uses k-anonymity: only the first 5 characters of the password\'s SHA-1 hash leave this Mac.', run: v => cg.checkPasswordBreach(v) },
+  ];
+  const t = TABS.find(x => x.id === tab);
+  const missing = t.needs.filter(k => !keys.includes(k));
+  const noKeys = t.needs.length > 0 && missing.length === t.needs.length && tab !== 'ip';
 
-  if (!toasts.length) return null;
+  const run = async () => {
+    if (tab !== 'file' && !value.trim()) return;
+    setBusy(true); setResult(null);
+    try { setResult(await t.run(value.trim())); }
+    catch (e) { setResult({ error: e.message }); }
+    finally { setBusy(false); if (tab === 'password') setValue(''); }
+  };
+
+  const verdict = result && (result.verdict || (result.pwned === true || result.breached === true ? 'malicious' : result.pwned === false || result.breached === false ? 'clean' : null));
 
   return (
-    <div style={{position:'fixed', bottom:'24px', right:'24px', zIndex:9999, display:'flex', flexDirection:'column', gap:'8px'}}>
-      {toasts.map(t => (
-        <div key={t.id} className="bg-gray-900 text-white rounded-2xl shadow-2xl px-5 py-4 flex items-start gap-3"
-          style={{minWidth:'300px', maxWidth:'380px', animation:'slideIn 0.3s ease'}}>
-          <span style={{fontSize:'24px'}}>{t.icon}</span>
-          <div className="flex-1 min-w-0">
-            <div className="font-bold text-sm text-red-400">{t.label} Hit</div>
-            <div className="text-xs text-gray-300 font-mono mt-0.5">{t.ip}</div>
-            {t.payload && <div className="text-xs text-gray-400 mt-1 truncate">{t.payload.slice(0,60)}</div>}
+    <div className="space-y-6">
+      <Card>
+        <div className="flex gap-1 mb-4 flex-wrap">
+          {TABS.map(x => (
+            <button key={x.id} onClick={()=>{ setTab(x.id); setResult(null); setValue(''); }}
+              className={`px-3 py-1.5 rounded-lg text-sm ${tab===x.id ? 'bg-blue-50 text-blue-700 font-medium' : 'text-gray-600 hover:bg-gray-50'}`}>{x.label}</button>
+          ))}
+        </div>
+        <p className="text-xs text-gray-500 mb-3">{t.note}</p>
+        {noKeys ? (
+          <div className="text-sm text-gray-600 bg-yellow-50 rounded-lg p-3">
+            This lookup needs an API key ({t.needs.join(' or ')}). <button onClick={()=>go('settings')} className="text-blue-600 hover:underline">Add one in Settings</button>.
           </div>
-          <button onClick={()=>setToasts(ts=>ts.filter(x=>x.id!==t.id))} className="text-gray-500 hover:text-white text-lg leading-none">×</button>
+        ) : (
+          <div className="flex gap-2">
+            {tab !== 'file' && (
+              <input value={value} onChange={e=>setValue(e.target.value)} onKeyDown={e=>e.key==='Enter'&&run()}
+                type={tab === 'password' ? 'password' : 'text'} autoComplete="off"
+                className="flex-1 px-3 py-2 border border-gray-200 rounded-lg text-sm font-mono" placeholder={t.placeholder}/>
+            )}
+            <Btn onClick={run} disabled={busy}>{busy ? 'Checking…' : tab === 'file' ? 'Choose file and check' : 'Check'}</Btn>
+          </div>
+        )}
+        {missing.length > 0 && !noKeys && tab !== 'password' && (
+          <p className="text-xs text-gray-400 mt-2">Not configured: {missing.join(', ')} — <button onClick={()=>go('settings')} className="text-blue-600 hover:underline">Settings</button></p>
+        )}
+      </Card>
+
+      {result && !result.canceled && (
+        <Card title="Result">
+          {result.error ? <div className="text-sm text-red-600">{result.error}</div> : (
+            <div className="space-y-3">
+              <div className="flex items-center gap-3">
+                {verdict && <span className={`px-2 py-0.5 text-xs rounded-full font-medium ${VERDICT[verdict] || VERDICT.unknown}`}>{verdict}</span>}
+                <span className="text-sm text-gray-800">{result.summary}</span>
+              </div>
+              {(result.results || []).map((r, i) => (
+                <div key={i} className="p-3 bg-gray-50 rounded-lg text-xs text-gray-700">
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="font-medium text-gray-900">{r.source}</span>
+                    {r.verdict && <span className={`px-2 py-0.5 rounded-full ${VERDICT[r.verdict] || VERDICT.unknown}`}>{r.verdict}</span>}
+                  </div>
+                  {r.summary && <div>{r.summary}</div>}
+                  {r.lists && <div>On the {r.lists.join(' & ')} list</div>}
+                  {r.abuseScore != null && <div>Abuse confidence {r.abuseScore}%</div>}
+                  {(r.countryCode || r.country) && <div>{[r.countryCode || r.country, r.isp || r.asOwner].filter(Boolean).join(' · ')}</div>}
+                  {r.malicious != null && r.total != null && <div>{r.malicious} of {r.total} engines flag it</div>}
+                  {r.totalReports != null && <div>{r.totalReports} abuse reports</div>}
+                </div>
+              ))}
+              {(result.breaches || []).map((b, i) => (
+                <div key={i} className="p-3 bg-gray-50 rounded-lg text-xs text-gray-700">
+                  <div className="font-medium text-gray-900">{b.name}{b.breachDate ? ` · ${b.breachDate}` : ''}</div>
+                  {b.dataClasses && <div>{[].concat(b.dataClasses).join(', ')}</div>}
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
+    </div>
+  );
+}
+
+// ── Settings ──────────────────────────────────────────────────────────────────
+const SERVICES = [
+  ['virustotal',   'VirusTotal',           'IP, URL and file reputation',    'https://www.virustotal.com/gui/my-apikey'],
+  ['abuseipdb',    'AbuseIPDB',            'IP abuse reports',               'https://www.abuseipdb.com/account/api'],
+  ['safebrowsing', 'Google Safe Browsing', 'Phishing and malware URLs',      'https://developers.google.com/safe-browsing/v4/get-started'],
+  ['hibp',         'Have I Been Pwned',    'Email breach lookups (paid key)', 'https://haveibeenpwned.com/API/Key'],
+  ['shodan',       'Shodan',               'Internet exposure data',         'https://account.shodan.io'],
+];
+
+function SettingsView({ kStatus, version }) {
+  const [masked, setMasked] = useState({});
+  const [draft, setDraft]   = useState({});
+  const [test, setTest]     = useState({});
+  const [hist, setHist]     = useState(null);
+  const [upd, setUpd]       = useState('');
+  const f = (kStatus && kStatus.features) || {};
+
+  const load = () => {
+    cg.credGetMasked && cg.credGetMasked().then(m => setMasked(m || {})).catch(()=>{});
+    cg.getThreatHistory && cg.getThreatHistory(2000).then(h => setHist(h.length)).catch(()=>{});
+  };
+  useEffect(load, []);
+
+  const save = async k => { if (!draft[k]) return; await cg.credSet(k, draft[k].trim()); setDraft(d => ({ ...d, [k]: '' })); setTest(t => ({ ...t, [k]: null })); load(); };
+  const remove = async k => { if (!window.confirm('Remove this API key?')) return; await cg.credDelete(k); load(); };
+  const runTest = async k => { setTest(t => ({ ...t, [k]: { msg: 'Testing…' } })); const r = await cg.credTest(k).catch(e => ({ ok: false, msg: e.message })); setTest(t => ({ ...t, [k]: r })); };
+  const clearHist = async () => { if (!window.confirm('Delete the saved threat history?')) return; await cg.clearThreatHistory(); load(); };
+  const checkUpdates = async () => { setUpd('Checking…'); try { const v = await cg.checkForUpdates(); setUpd(`You have v${v}. In the installed app, updates download in the background and a banner appears when one is ready.`); } catch (e) { setUpd(e.message); } };
+
+  const flags = [
+    ['HONEYPOT_BIND', f.honeypot_bind || '127.0.0.1', 'Where honeypots listen. 0.0.0.0 only on an isolated VM.'],
+    ['HONEYPOT_EXTRA', f.honeypot_extra ? '1' : 'off', 'FTP, SMTP and RDP honeypots.'],
+    ['CYBERGUARD_AUTOBLOCK', f.autoblock ? '1' : 'off', 'Block public attacker IPs in pf. Needs sudo bash setup_pf.sh.'],
+    ['ALERT_EMAIL + RESEND_API_KEY', f.email_alerts ? 'set' : 'off', 'Email on the first hit from a new IP.'],
+    ['CYBERGUARD_FUZZER', f.fuzzer ? '1' : 'off', 'Background fuzzer (heavy CPU).'],
+  ];
+
+  return (
+    <div className="space-y-6">
+      <Card title="API keys" icon={Key} action={<span className="text-xs text-gray-400">stored in the macOS Keychain</span>}>
+        <div className="space-y-3">
+          {SERVICES.map(([k, name, what, url]) => (
+            <div key={k} className="p-3 bg-gray-50 rounded-lg">
+              <div className="flex items-center justify-between gap-3 mb-2">
+                <div>
+                  <div className="text-sm font-medium text-gray-900">{name}</div>
+                  <div className="text-xs text-gray-500">{what} · <button onClick={()=>cg.openUrl(url)} className="text-blue-600 hover:underline">get a key</button></div>
+                </div>
+                {masked[k] ? <span className="font-mono text-xs text-gray-500">{masked[k].slice(-12)}</span> : <span className="text-xs text-gray-400">not set</span>}
+              </div>
+              <div className="flex gap-2">
+                <input type="password" autoComplete="off" value={draft[k] || ''} onChange={e=>setDraft(d => ({ ...d, [k]: e.target.value }))}
+                  placeholder={masked[k] ? 'Replace key' : 'Paste API key'} className="flex-1 px-3 py-1.5 border border-gray-200 rounded-lg text-sm font-mono"/>
+                <Btn onClick={()=>save(k)} disabled={!draft[k]}>Save</Btn>
+                {masked[k] && <Btn kind="ghost" onClick={()=>runTest(k)}>Test</Btn>}
+                {masked[k] && <Btn kind="ghost" onClick={()=>remove(k)}>Remove</Btn>}
+              </div>
+              {test[k] && <div className={`text-xs mt-1 ${test[k].ok ? 'text-green-600' : 'text-red-600'}`}>{test[k].msg}</div>}
+            </div>
+          ))}
+        </div>
+      </Card>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <Card title="Server features" icon={SettingsIcon} action={<span className="text-xs text-gray-400">set in .env, then restart</span>}>
+          {!kStatus?.online ? <Empty>Kerrigan server is offline</Empty> : (
+            <div className="space-y-3">
+              {flags.map(([k, v, hint]) => (
+                <div key={k}>
+                  <div className="flex justify-between gap-3"><span className="font-mono text-xs text-gray-700">{k}</span><span className="text-xs font-medium">{v}</span></div>
+                  <div className="text-xs text-gray-400">{hint}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+
+        <Card title="App" icon={Shield}>
+          <div className="space-y-3 text-sm">
+            <div className="flex justify-between"><span className="text-gray-600">Version</span><span className="font-medium">{version || '—'}</span></div>
+            <div className="flex justify-between items-center"><span className="text-gray-600">Updates</span><Btn kind="ghost" onClick={checkUpdates}>Check now</Btn></div>
+            {upd && <div className="text-xs text-gray-500">{upd}</div>}
+            <div className="flex justify-between items-center">
+              <span className="text-gray-600">Saved threat history{hist != null ? ` (${hist})` : ''}</span>
+              <Btn kind="ghost" onClick={clearHist}>Clear</Btn>
+            </div>
+          </div>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+// ── Navigation ────────────────────────────────────────────────────────────────
+const NAV = [
+  { group: 'Overview',    items: [['dashboard','Dashboard',Activity,'Your machine at a glance'], ['threat-intel','Threat Intel',Eye,'Advisories and security news']] },
+  { group: 'Protect',     items: [['hardening','Hardening',Wrench,'Find and fix weak settings'], ['ids-ips','IDS / IPS',Shield,'Detections, honeypots and blocking'], ['lookup','Lookup',Globe,'Check an IP, URL, file or breach']] },
+  { group: 'Investigate', items: [['packet-analyzer','Connections',Network,'Live network connections'], ['network-map','Network Map',MapIcon,'Devices and open ports'], ['forensics','Forensics',Search,'Processes and system evidence'], ['vuln-scanner','CVE & Hunt',Bug,'CVE search and AI threat hunt']] },
+  { group: 'Test',        items: [['pen-testing','Pen Testing',Target,'Ports, headers, TLS, SSH'], ['practice-range','Practice Range',Play,'A safe target to practise on'], ['crypto-audit','Crypto Audit',Lock,'Keys, ciphers and certificates']] },
+  { group: 'AI',          items: [['ai-assistant','AI Assistant',MessageSquare,'Ask Kerrigan about this machine'], ['ai-patcher','Auto-Patcher',Zap,'Fuzzer and training status']] },
+];
+const PAGES = Object.fromEntries([...NAV.flatMap(g => g.items), ['settings','Settings',SettingsIcon,'API keys, features and app info']].map(([id, label, Icon, sub]) => [id, { label, Icon, sub }]));
+
+// ── Toasts (honeypot hits, scheduled re-scan) ─────────────────────────────────
+const HP_LABEL = { ssh:'SSH', web:'Web', database:'MySQL', ftp:'FTP', smtp:'SMTP', rdp:'RDP' };
+
+function Toasts({ notices, dismiss }) {
+  if (!notices.length) return null;
+  return (
+    <div style={{position:'fixed', bottom:'24px', right:'24px', zIndex:9999, display:'flex', flexDirection:'column', gap:'8px'}}>
+      {notices.map(t => (
+        <div key={t.id} className="bg-gray-900 text-white rounded-2xl shadow-lg px-5 py-4 flex items-start gap-3"
+          style={{minWidth:'300px', maxWidth:'380px', animation:'slideIn 0.3s ease'}}>
+          <div className="flex-1 min-w-0">
+            <div className={`font-bold text-sm ${t.tone === 'good' ? 'text-green-400' : 'text-red-400'}`}>{t.title}</div>
+            {t.body && <div className="text-xs text-gray-300 font-mono mt-0.5 truncate">{t.body}</div>}
+          </div>
+          <button onClick={()=>dismiss(t.id)} className="text-gray-500 hover:text-white text-lg leading-none">×</button>
         </div>
       ))}
     </div>
   );
 }
 
+// ── Root App ──────────────────────────────────────────────────────────────────
 function App() {
-  const [active,    setActive]    = useState('dashboard');
+  const [active,    setActive]    = useState(localStorage.getItem('cg.page') || 'dashboard');
   const [stats,     setStats]     = useState(null);
   const [threats,   setThreats]   = useState([]);
   const [conns,     setConns]     = useState([]);
   const [ports,     setPorts]     = useState([]);
   const [devices,   setDevices]   = useState([]);
   const [secChecks, setSecChecks] = useState([]);
+  const [kStatus,   setKStatus]   = useState(null);
+  const [lastScan,  setLastScan]  = useState(null);
+  const [version,   setVersion]   = useState('');
+  const [update,    setUpdate]    = useState(null);
+  const [notices,   setNotices]   = useState([]);
+
+  const go = id => { setActive(id); localStorage.setItem('cg.page', id); };
+  const notify = n => { const id = Date.now() + Math.random(); setNotices(x => [...x, { id, ...n }]); setTimeout(() => setNotices(x => x.filter(y => y.id !== id)), 8000); };
+  const refreshScan = () => cg.hardeningHistory && cg.hardeningHistory().then(h => setLastScan(h && h.scans && h.scans[0] || null)).catch(()=>{});
+  const refreshStatus = () => cg.kerriganStatus && cg.kerriganStatus().then(setKStatus).catch(() => setKStatus({ online: false }));
 
   useEffect(() => {
     Promise.allSettled([
       cg.getSecurityChecks && cg.getSecurityChecks(),
       cg.getNetworkDevices && cg.getNetworkDevices(),
-    ]).then(([c,d]) => {
+      cg.getThreatHistory && cg.getThreatHistory(200),
+      cg.getVersion && cg.getVersion(),
+    ]).then(([c, d, h, v]) => {
       if (c.status==='fulfilled' && c.value) setSecChecks(c.value);
       if (d.status==='fulfilled' && d.value) setDevices(d.value);
+      if (h.status==='fulfilled' && Array.isArray(h.value)) setThreats(p => [...p, ...h.value].slice(0, 200));
+      if (v.status==='fulfilled' && v.value) setVersion(v.value);
     });
+    refreshScan(); refreshStatus();
+    const st = setInterval(refreshStatus, 20000);
 
     if (cg.onStatsUpdate)       cg.onStatsUpdate(d => setStats(d));
-    if (cg.onThreatDetected)    cg.onThreatDetected(t => setThreats(p => [t,...p].slice(0,50)));
+    if (cg.onThreatDetected)    cg.onThreatDetected(t => setThreats(p => [t, ...p].slice(0, 200)));
     if (cg.onConnectionsUpdate) cg.onConnectionsUpdate(d => setConns(d||[]));
     if (cg.onPortsUpdate)       cg.onPortsUpdate(d => setPorts(d||[]));
+    if (cg.onUpdateAvailable)   cg.onUpdateAvailable(() => setUpdate('available'));
+    if (cg.onUpdateDownloaded)  cg.onUpdateDownloaded(() => setUpdate('ready'));
+    if (cg.onHoneypotHit)       cg.onHoneypotHit(hit => notify({ title: `${HP_LABEL[hit.type] || hit.type} honeypot hit`, body: `${hit.ip}${hit.payload ? ' — ' + String(hit.payload).slice(0, 60) : ''}` }));
 
-    return () => ['stats-update','threat-detected','connections-update','ports-update'].forEach(ch => cg.off && cg.off(ch));
+    return () => { clearInterval(st); ['stats-update','threat-detected','connections-update','ports-update','update-available','update-downloaded','honeypot-hit'].forEach(ch => cg.off && cg.off(ch)); };
   }, []);
 
-  const cpu = stats ? Math.round(stats.cpu) : 0;
+  // Scheduled re-scan ("monitor mode" from ai-security-agent): runs while the app is open.
+  useEffect(() => {
+    let timer = null;
+    const arm = () => {
+      clearInterval(timer);
+      const h = parseInt(localStorage.getItem('cg.rescanHours') || '0', 10);
+      if (!h || !cg.hardeningScan) return;
+      timer = setInterval(async () => {
+        const r = await cg.hardeningScan({ explain: false }).catch(() => null);
+        if (!r || r.error) return;
+        const before = new Set(JSON.parse(localStorage.getItem('cg.lastIssues') || '[]'));
+        const now = issueKeys(r);
+        localStorage.setItem('cg.lastIssues', JSON.stringify(now));
+        const fresh = (r.items || []).filter(i => i.severity !== 'info' && !before.has(i.check));
+        if (fresh.length) notify({ title: `${fresh.length} new hardening issue${fresh.length===1?'':'s'}`, body: fresh[0].description });
+        refreshScan();
+      }, h * 3600 * 1000);
+    };
+    arm();
+    window.addEventListener('cg-rescan-changed', arm);
+    return () => { clearInterval(timer); window.removeEventListener('cg-rescan-changed', arm); };
+  }, []);
+
+  const urgent = threats.filter(t => ['critical','high'].includes(String(t.severity).toLowerCase())).length;
+  const failing = secChecks.filter(c => c.status === 'fail').length;
+  const pill = !kStatus ? ['bg-gray-100 text-gray-600', 'bg-gray-400', 'Starting…']
+    : urgent ? ['bg-red-50 text-red-700', 'bg-red-500', `${urgent} urgent threat${urgent===1?'':'s'}`]
+    : failing ? ['bg-yellow-50 text-yellow-800', 'bg-yellow-500', `${failing} check${failing===1?'':'s'} failing`]
+    : !kStatus.online ? ['bg-yellow-50 text-yellow-800', 'bg-yellow-500', 'Monitoring · AI server offline']
+    : ['bg-green-50 text-green-700', 'bg-green-500', 'Monitoring · all clear'];
+  const page = PAGES[active] || PAGES.dashboard;
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <HoneypotToasts/>
-      {/* Header */}
-      <div className="bg-white shadow-sm border-b border-gray-200">
-        <div className="max-w-screen-2xl mx-auto px-6 py-4 flex items-center justify-between">
-          <div className="flex items-center">
-            <div className="w-10 h-10 bg-gradient-to-br from-red-500 to-purple-600 rounded-2xl flex items-center justify-center mr-4">
-              <Shield className="w-6 h-6 text-white"/>
+    <div className="min-h-screen bg-gray-50 flex">
+      <Toasts notices={notices} dismiss={id => setNotices(x => x.filter(y => y.id !== id))}/>
+
+      {/* Sidebar */}
+      <aside className="w-60 bg-white border-r border-gray-100 flex flex-col fixed top-0 bottom-0 left-0">
+        <div className="px-5 pt-12 pb-4 border-b border-gray-100 electron-drag">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 bg-gradient-to-br from-red-500 to-purple-600 rounded-xl flex items-center justify-center">
+              <Shield className="w-4 h-4 text-white"/>
             </div>
             <div>
-              <h1 className="text-2xl font-bold text-gray-900">CyberGuard AI Enterprise</h1>
-              <p className="text-sm text-gray-600">Advanced Security Operations Console</p>
+              <div className="text-base font-bold text-gray-900">CyberGuard AI</div>
+              <div className="text-xs text-gray-400">Security console</div>
             </div>
-          </div>
-          <div className="flex items-center space-x-4">
-            <div className="flex items-center text-sm text-gray-600">
-              <div className="w-2 h-2 bg-green-400 rounded-full mr-2 animate-pulse"></div>
-              All Systems Operational
-            </div>
-            <button onClick={()=>setActive('ids-ips')} className="p-2 hover:bg-gray-100 rounded-full">
-              <SettingsIcon className="w-5 h-5 text-gray-600"/>
-            </button>
           </div>
         </div>
-      </div>
-
-      <div className="max-w-screen-2xl mx-auto px-6 py-6 flex gap-6">
-        {/* Sidebar */}
-        <div className="w-56 flex-shrink-0 bg-white rounded-2xl p-4 shadow-sm border border-gray-100 self-start sticky top-6">
-          <nav className="space-y-1">
-            {MODULES.map(({id,label,Icon,bg,txt,bdr,ico}) => {
-              const on = active===id;
-              return (
-                <button key={id} onClick={()=>setActive(id)}
-                  className={`w-full flex items-center p-3 rounded-xl text-left transition-colors ${on?`${bg} ${txt} border ${bdr}`:'hover:bg-gray-50 text-gray-700'}`}>
-                  <Icon className={`w-4 h-4 mr-3 flex-shrink-0 ${on?ico:'text-gray-500'}`}/>
-                  <span className="font-medium text-sm">{label}</span>
+        <nav className="flex-1 px-3 py-3 overflow-y-auto">
+          {NAV.map(({ group, items }) => (
+            <div key={group} className="mb-3">
+              <div className="px-3 py-1 text-xs font-medium text-gray-400 uppercase tracking-wide">{group}</div>
+              {items.map(([id, label, Icon]) => (
+                <button key={id} onClick={()=>go(id)}
+                  className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-left ${active===id ? 'bg-blue-50 text-blue-700 font-medium' : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'}`}>
+                  <Icon className="w-4 h-4 flex-shrink-0"/>{label}
+                  {id === 'ids-ips' && urgent > 0 && <span className="ml-auto text-xs px-1.5 rounded-full bg-red-100 text-red-700">{urgent}</span>}
                 </button>
-              );
-            })}
-          </nav>
-          <div className="mt-6 p-4 bg-gray-50 rounded-xl">
-            <h4 className="font-semibold text-gray-900 text-sm mb-3">System Status</h4>
-            <div className="space-y-2 text-xs">
-              {[['CPU', `${cpu}%`],['Threats', String(threats.length)],['Connections', String(conns.length)],['RAM', stats?`${stats.ramUsedGB.toFixed(1)}GB`:'—']].map(([k,v],i)=>(
-                <div key={i} className="flex justify-between"><span className="text-gray-600">{k}</span><span className="font-medium">{v}</span></div>
               ))}
             </div>
+          ))}
+        </nav>
+        <div className="px-3 py-3 border-t border-gray-100">
+          <button onClick={()=>go('settings')}
+            className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-left ${active==='settings' ? 'bg-blue-50 text-blue-700 font-medium' : 'text-gray-600 hover:bg-gray-50'}`}>
+            <SettingsIcon className="w-4 h-4"/>Settings
+          </button>
+          <div className="px-3 pt-2 flex items-center gap-2 text-xs text-gray-400">
+            <span className={`w-2 h-2 rounded-full ${kStatus?.online ? 'bg-green-500' : 'bg-gray-300'}`}/>
+            Kerrigan {kStatus?.online ? (kStatus.backend && kStatus.backend !== 'none' ? `· ${kStatus.backend}` : '· no model') : 'offline'}
+            {version && <span className="ml-auto">v{version}</span>}
           </div>
         </div>
+      </aside>
 
-        {/* Main content */}
-        <div className="flex-1 min-w-0">
-          {active==='dashboard'       && <DashboardView stats={stats} threats={threats} secChecks={secChecks}/>}
+      {/* Main */}
+      <main className="flex-1 ml-60 min-w-0">
+        <header className="bg-white border-b border-gray-100 px-8 pt-6 pb-4 flex items-center justify-between gap-4 electron-drag sticky top-0 z-10">
+          <div>
+            <h1 className="text-xl font-bold text-gray-900">{page.label}</h1>
+            <p className="text-sm text-gray-500">{page.sub}</p>
+          </div>
+          <div className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium electron-no-drag ${pill[0]}`}>
+            <span className={`w-2 h-2 rounded-full ${pill[1]}`}/>{pill[2]}
+          </div>
+        </header>
+
+        {update && (
+          <div className="mx-8 mt-6 px-4 py-3 rounded-xl bg-blue-50 text-sm text-blue-800 flex items-center justify-between">
+            <span>{update === 'ready' ? 'An update has been downloaded — restart CyberGuard to install it.' : 'A CyberGuard update is downloading…'}</span>
+            <button onClick={()=>setUpdate(null)} className="text-blue-600 hover:underline text-xs">Dismiss</button>
+          </div>
+        )}
+
+        <div className="px-8 py-6 max-w-screen-2xl">
+          {active==='dashboard'       && <DashboardView stats={stats} threats={threats} secChecks={secChecks} kStatus={kStatus} lastScan={lastScan} go={go}/>}
           {active==='threat-intel'    && <ThreatIntelView/>}
-          {active==='ai-assistant'    && <AIAssistantView stats={stats} threats={threats} secChecks={secChecks} ports={ports}/>}
-          {active==='ai-patcher'      && <AIPatcherView/>}
+          {active==='hardening'       && <HardeningView secChecks={secChecks} onScanned={refreshScan}/>}
+          {active==='ids-ips'         && <IDSIPSView threats={threats} kStatus={kStatus}/>}
+          {active==='lookup'          && <LookupView go={go}/>}
           {active==='packet-analyzer' && <PacketAnalyzerView connections={conns}/>}
-          {active==='hardening'       && <HardeningView/>}
-          {active==='vuln-scanner'    && <VulnScannerView secChecks={secChecks}/>}
+          {active==='network-map'     && <NetworkMapView devices={devices} ports={ports}/>}
+          {active==='forensics'       && <ForensicsView/>}
+          {active==='vuln-scanner'    && <VulnScannerView/>}
           {active==='pen-testing'     && <PenTestingView/>}
           {active==='practice-range'  && <PracticeRangeView/>}
           {active==='crypto-audit'    && <CryptoAuditView/>}
-          {active==='ids-ips'         && <IDSIPSView threats={threats}/>}
-          {active==='forensics'       && <ForensicsView/>}
-          {active==='network-map'     && <NetworkMapView devices={devices} ports={ports}/>}
+          {active==='ai-assistant'    && <AIAssistantView stats={stats} threats={threats} secChecks={secChecks} ports={ports}/>}
+          {active==='ai-patcher'      && <AIPatcherView/>}
+          {active==='settings'        && <SettingsView kStatus={kStatus} version={version}/>}
         </div>
-      </div>
+      </main>
     </div>
   );
 }

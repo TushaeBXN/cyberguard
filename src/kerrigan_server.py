@@ -24,20 +24,32 @@ DB_PORT = int(os.environ.get("DB_PORT", 3306))
 DB_USER = os.environ.get("DB_USER", "root")
 DB_PASS = os.environ.get("DB_PASS", "")
 DB_NAME = os.environ.get("DB_NAME", "kerrigan_db")
+# Honeypots listen on loopback unless you opt in (e.g. HONEYPOT_BIND=0.0.0.0 on an isolated VM).
+HONEYPOT_BIND = os.environ.get("HONEYPOT_BIND", "127.0.0.1")
+
+# Everything below is off unless switched on in .env.
+def _flag(name):
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+HONEYPOT_EXTRA       = _flag("HONEYPOT_EXTRA")        # FTP 2121, SMTP 2525, RDP 3389
+CYBERGUARD_AUTOBLOCK = _flag("CYBERGUARD_AUTOBLOCK")  # block honeypot attackers in pf (run setup_pf.sh first)
+CYBERGUARD_FUZZER    = _flag("CYBERGUARD_FUZZER")     # background EvolutionaryLoop fuzzer
+ALERT_EMAIL          = os.environ.get("ALERT_EMAIL", "").strip()   # + RESEND_API_KEY for email alerts
 
 # ── Add kerrigan-fantasma to path ─────────────────────────────────────────────
 KERRIGAN_DIR = os.environ.get("KERRIGAN_PATH", str(Path(__file__).parent))
 sys.path.insert(0, KERRIGAN_DIR)
 os.chdir(KERRIGAN_DIR)
 
-from fastapi import FastAPI, Request
+import re
+from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse
 from contextlib import asynccontextmanager
 import uvicorn
 
 # ── Lazy kerrigan imports (don't crash if deps missing) ──────────────────────
 try:
-    from router.abathur import AbathurRouter
+    from router.abathur import Abathur
     from verifier.overmind import Overmind
     from memory.creep import Creep
     KERRIGAN_AVAILABLE = True
@@ -60,10 +72,67 @@ async def lifespan(app):
     asyncio.create_task(_ssh_honeypot())
     asyncio.create_task(_web_honeypot())
     asyncio.create_task(_db_honeypot())
+    if HONEYPOT_EXTRA:
+        asyncio.create_task(_ftp_honeypot())
+        asyncio.create_task(_smtp_honeypot())
+        asyncio.create_task(_rdp_honeypot())
+    if CYBERGUARD_FUZZER:
+        _start_fuzzer()
     print("CyberGuard AI server ready", flush=True)
     yield
 
 app       = FastAPI(title="CyberGuard AI Server", lifespan=lifespan)
+
+# ── Security: API token, host check, target allowlist ────────────────────────
+import hmac, ipaddress, secrets, socket
+from urllib.parse import urlparse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+# The Electron main process generates a random token per launch and passes it in
+# via the environment. If it is missing we generate one nobody knows, so the
+# server fails closed instead of running unauthenticated.
+API_TOKEN = os.environ.get("CYBERGUARD_API_TOKEN") or secrets.token_urlsafe(32)
+if not os.environ.get("CYBERGUARD_API_TOKEN"):
+    print("[Server] CYBERGUARD_API_TOKEN not set - all requests will be rejected. "
+          "Set it to a long random string to use the server standalone.", file=sys.stderr)
+
+# Blocks DNS-rebinding: browsers can't talk to us under an attacker-controlled name.
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
+@app.middleware("http")
+async def _require_token(request: Request, call_next):
+    supplied = request.headers.get("x-cyberguard-token", "")
+    if not hmac.compare_digest(supplied.encode(), API_TOKEN.encode()):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    return await call_next(request)
+
+# Active-testing endpoints (port scan, TLS check, header check) may only touch
+# networks you list here. Default: loopback + private ranges only.
+# Example: CYBERGUARD_ALLOWED_TARGETS="10.0.0.0/8,192.168.1.0/24,myhost.example.com"
+_DEFAULT_ALLOWED = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12",
+                    "192.168.0.0/16", "fc00::/7"]
+_ALLOWED_NETS, _ALLOWED_NAMES = [], set()
+for _item in [x.strip() for x in os.environ.get("CYBERGUARD_ALLOWED_TARGETS", "").split(",") if x.strip()] or _DEFAULT_ALLOWED:
+    try:
+        _ALLOWED_NETS.append(ipaddress.ip_network(_item, strict=False))
+    except ValueError:
+        _ALLOWED_NAMES.add(_item.lower())
+
+def _require_allowed_target(host: str):
+    """Raise 403 unless every address `host` resolves to is in the allowlist."""
+    host = (host or "").strip().strip("[]")
+    if not host or host.startswith("-") or len(host) > 253 or not re.fullmatch(r"[A-Za-z0-9.:_-]+", host):
+        raise HTTPException(400, "invalid target")
+    if host.lower() in _ALLOWED_NAMES:
+        return
+    try:
+        addrs = {ai[4][0] for ai in socket.getaddrinfo(host, None)}
+    except socket.gaierror:
+        raise HTTPException(400, "target does not resolve")
+    for a in addrs:
+        ip = ipaddress.ip_address(a.split("%")[0])
+        if not any(ip in n for n in _ALLOWED_NETS):
+            raise HTTPException(403, f"{host} is outside CYBERGUARD_ALLOWED_TARGETS")
 _start    = time.time()
 _router   = None
 _overmind = None
@@ -105,13 +174,109 @@ def _ensure_tables():
                 INDEX idx_time (created_at)
             )
         """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS crashes (
+                id             INT AUTO_INCREMENT PRIMARY KEY,
+                crash_type     VARCHAR(64),
+                `signal`       VARCHAR(16),
+                exploitability VARCHAR(16),
+                created_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_type (crash_type)
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS sessions (
+                id            INT AUTO_INCREMENT PRIMARY KEY,
+                session_id    VARCHAR(64) NOT NULL,
+                target        VARCHAR(256),
+                total_crashes INT DEFAULT 0,
+                status        VARCHAR(32),
+                started_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_sid (session_id)
+            )
+        """)
         conn.commit()
     except Exception as e:
-        print(f"[DB] honeypot_events table error: {e}")
+        print(f"[DB] table setup error: {e}")
     finally:
         conn.close()
 
+# ── Auto-block (pf) and email alerts — both opt-in ────────────────────────────
+import threading, subprocess, html as _html
+from ipaddress import ip_address as _ip_address, ip_network as _ip_network
+
+_PF_HELPER   = "/usr/local/libexec/cyberguard-pf"   # installed by setup_pf.sh
+_NEVER_BLOCK = [_ip_network(x.strip(), strict=False)
+                for x in os.environ.get("CYBERGUARD_NEVER_BLOCK", "").split(",") if x.strip()]
+_SUBNET_THRESHOLD = int(os.environ.get("CYBERGUARD_SUBNET_THRESHOLD", "3") or 0)
+_seen_ips: set = set()
+_subnet_ips: dict = {}        # "/24" -> set of distinct attacker IPs
+_blocked_subnets: set = set()
+_alert_lock = threading.Lock()
+
+def _blockable(ip: str) -> bool:
+    """Only public IPv4 addresses that aren't on the never-block list."""
+    try:
+        a = _ip_address(ip)
+    except ValueError:
+        return False
+    return a.version == 4 and a.is_global and not any(a in n for n in _NEVER_BLOCK)
+
+def _pf(*args):
+    """Run the setup_pf.sh helper non-interactively. Returns (ok, output)."""
+    if not Path(_PF_HELPER).exists():
+        return False, "pf helper not installed - run: sudo bash setup_pf.sh"
+    try:
+        r = subprocess.run(["sudo", "-n", _PF_HELPER, *args], capture_output=True, text=True, timeout=10)
+        return r.returncode == 0, (r.stdout or r.stderr).strip()
+    except Exception as e:
+        return False, str(e)
+
+def _block_and_alert(honeypot_type, ip, port, payload, first_hit):
+    blocked = False
+    if CYBERGUARD_AUTOBLOCK and _blockable(ip):
+        blocked, out = _pf("add", ip)
+        print(f"[Firewall] {'Blocked' if blocked else 'Block failed for'} {ip}{'' if blocked else ': ' + out}", flush=True)
+        if _SUBNET_THRESHOLD > 0:
+            prefix = str(_ip_network(f"{ip}/24", strict=False))
+            with _alert_lock:
+                _subnet_ips.setdefault(prefix, set()).add(ip)
+                hit = len(_subnet_ips[prefix]) >= _SUBNET_THRESHOLD and prefix not in _blocked_subnets
+                if hit:
+                    _blocked_subnets.add(prefix)
+            if hit:
+                ok, out = _pf("add", prefix)
+                print(f"[Firewall] Subnet {prefix}: {'blocked' if ok else out}", flush=True)
+    if first_hit and ALERT_EMAIL and os.environ.get("RESEND_API_KEY"):
+        _send_alert(honeypot_type, ip, port, payload, blocked)
+
+def _send_alert(honeypot_type, ip, port, payload, blocked):
+    """Email on the first hit from a new IP (Resend API, via requests)."""
+    import requests
+    e = _html.escape
+    body = (f"<h2>Honeypot alert</h2><table>"
+            f"<tr><td><b>Type</b></td><td>{e(str(honeypot_type))}</td></tr>"
+            f"<tr><td><b>Attacker</b></td><td>{e(str(ip))}:{int(port or 0)}</td></tr>"
+            f"<tr><td><b>Payload</b></td><td><code>{e(str(payload)[:400])}</code></td></tr></table>"
+            f"<p>{'Blocked in pf.' if blocked else 'Not blocked (auto-block off, private address, or block failed).'}</p>")
+    try:
+        r = requests.post("https://api.resend.com/emails", timeout=10,
+                          headers={"Authorization": f"Bearer {os.environ['RESEND_API_KEY']}"},
+                          json={"from": os.environ.get("ALERT_FROM", "CyberGuard <onboarding@resend.dev>"),
+                                "to": [ALERT_EMAIL],
+                                "subject": f"[CyberGuard] New attacker {ip} on {honeypot_type}",
+                                "html": body})
+        print(f"[Alert] email {'sent' if r.ok else 'failed: HTTP ' + str(r.status_code)} for {ip}", flush=True)
+    except Exception as ex:
+        print(f"[Alert] email failed: {ex}", flush=True)
+
 def _log_honeypot(honeypot_type, attacker_ip, attacker_port, payload=""):
+    with _alert_lock:
+        first_hit = attacker_ip not in _seen_ips
+        _seen_ips.add(attacker_ip)
+    if CYBERGUARD_AUTOBLOCK or (first_hit and ALERT_EMAIL):
+        threading.Thread(target=_block_and_alert, daemon=True,
+                         args=(honeypot_type, attacker_ip, attacker_port, payload, first_hit)).start()
     conn = _get_db()
     if not conn: return
     try:
@@ -200,6 +365,10 @@ def _init():
         _memory = Creep()
     except Exception as e:
         print(f"[Server] Creep init error: {e}")
+    try:
+        _router = Abathur()
+    except Exception as e:
+        print(f"[Server] Abathur init error: {e}")
 
 
 # ── Routes ────────────────────────────────────────────────────────────────────
@@ -224,7 +393,7 @@ MYSQL_GREETING = (
     b"mysql_native_password\x00"
 )
 
-async def _ssh_honeypot(host="0.0.0.0", port=2222):
+async def _ssh_honeypot(host=HONEYPOT_BIND, port=2222):
     async def handle(reader, writer):
         peer = writer.get_extra_info("peername") or ("unknown", 0)
         ip, p = peer[0], peer[1]
@@ -281,7 +450,7 @@ def _run_detections(event: dict):
         _det_matches.append(m.as_dict())
     return hits
 
-async def _web_honeypot(host="0.0.0.0", port=8080):
+async def _web_honeypot(host=HONEYPOT_BIND, port=8080):
     async def handle(reader, writer):
         peer = writer.get_extra_info("peername") or ("unknown", 0)
         ip, p = peer[0], peer[1]
@@ -346,7 +515,7 @@ async def _web_honeypot(host="0.0.0.0", port=8080):
     except Exception as e:
         print(f"[Honeypot] Web failed on {port}: {e}")
 
-async def _db_honeypot(host="0.0.0.0", port=3307):
+async def _db_honeypot(host=HONEYPOT_BIND, port=3307):
     async def handle(reader, writer):
         peer = writer.get_extra_info("peername") or ("unknown", 0)
         ip, p = peer[0], peer[1]
@@ -369,6 +538,69 @@ async def _db_honeypot(host="0.0.0.0", port=3307):
     except Exception as e:
         print(f"[Honeypot] Database failed on {port}: {e}")
 
+FTP_BANNER  = b"220 ProFTPD 1.3.6 Server (FTP) [::]\r\n"
+SMTP_BANNER = b"220 mail.example.internal ESMTP Postfix (Ubuntu)\r\n"
+SMTP_EHLO   = b"250-mail.example.internal\r\n250-SIZE 52428800\r\n250-STARTTLS\r\n250 AUTH LOGIN PLAIN\r\n"
+RDP_NACK    = bytes([0x03, 0x00, 0x00, 0x13, 0x0e, 0xd0, 0x00, 0x00, 0x12, 0x34, 0x00,
+                     0x02, 0x01, 0x08, 0x00, 0x01, 0x00, 0x00, 0x00])
+
+async def _serve_honeypot(name, port, handle, host=HONEYPOT_BIND):
+    try:
+        srv = await asyncio.start_server(handle, host, port)
+        print(f"[Honeypot] {name} listening on {host}:{port}", flush=True)
+        async with srv:
+            await srv.serve_forever()
+    except Exception as e:
+        print(f"[Honeypot] {name} failed on {port}: {e}")
+
+async def _ftp_honeypot(port=2121):
+    async def handle(reader, writer):
+        ip, p = (writer.get_extra_info("peername") or ("unknown", 0))[:2]
+        try:
+            writer.write(FTP_BANNER); await writer.drain()
+            payload = (await asyncio.wait_for(reader.read(512), timeout=15)).decode("utf-8", "replace").strip()
+        except Exception:
+            payload = ""
+        finally:
+            writer.close()
+        _log_honeypot("ftp", ip, p, payload)
+    await _serve_honeypot("FTP", port, handle)
+
+async def _smtp_honeypot(port=2525):
+    async def handle(reader, writer):
+        ip, p = (writer.get_extra_info("peername") or ("unknown", 0))[:2]
+        lines = []
+        try:
+            writer.write(SMTP_BANNER); await writer.drain()
+            for _ in range(3):   # capture EHLO + AUTH attempts
+                line = await asyncio.wait_for(reader.readline(), timeout=10)
+                if not line:
+                    break
+                text = line.decode("utf-8", "replace").strip()
+                lines.append(text)
+                writer.write(SMTP_EHLO if text.upper().startswith(("EHLO", "HELO")) else b"250 OK\r\n")
+                await writer.drain()
+        except Exception:
+            pass
+        finally:
+            writer.close()
+        _log_honeypot("smtp", ip, p, " | ".join(lines))
+    await _serve_honeypot("SMTP", port, handle)
+
+async def _rdp_honeypot(port=3389):
+    async def handle(reader, writer):
+        ip, p = (writer.get_extra_info("peername") or ("unknown", 0))[:2]
+        try:
+            data = await asyncio.wait_for(reader.read(1024), timeout=10)
+            writer.write(RDP_NACK); await writer.drain()
+            payload = data.hex()[:160]
+        except Exception:
+            payload = ""
+        finally:
+            writer.close()
+        _log_honeypot("rdp", ip, p, payload)
+    await _serve_honeypot("RDP", port, handle)
+
 
 @app.post("/chat")
 async def chat(request: Request):
@@ -379,18 +611,18 @@ async def chat(request: Request):
 
     # Safety gate first
     if _overmind:
-        verdict = _overmind.verify(message)
-        if getattr(verdict, "blocked", False) or (isinstance(verdict, dict) and verdict.get("blocked")):
-            reason = getattr(verdict, "reason", verdict.get("reason", "blocked"))
-            return JSONResponse({"reply": f"[Blocked by Overmind: {reason}]", "blocked": True, "model": "overmind"})
+        try:
+            verdict = _overmind.verify(message, query=message)
+            if not verdict.passed:
+                return JSONResponse({"reply": f"[Blocked by Overmind: {verdict.reason}]", "blocked": True, "model": "overmind"})
+        except Exception as e:
+            print(f"[Overmind] verify error: {e}", flush=True)
 
     # Retrieve relevant memory
     mem_context = ""
     if _memory:
         try:
-            hits = _memory.query(message, n=3)
-            if hits:
-                mem_context = "\nRelevant prior findings:\n" + "\n".join(f"- {h}" for h in hits)
+            mem_context = _memory.build_context(message)
         except Exception:
             pass
 
@@ -442,6 +674,13 @@ async def chat(request: Request):
     reply = result.get("reply") or "[No reply from model]"
     active_model = result.get("model") or result.get("provider") or "unknown"
 
+    # Screen the model's answer too — gate() blocks or annotates unsafe output.
+    if _overmind and reply:
+        try:
+            reply, _ = _overmind.gate(reply, query=message)
+        except Exception:
+            pass
+
     # Save user + assistant messages to MySQL
     _save_to_db(conv_id, "user", message, model=active_model)
     _save_to_db(conv_id, "assistant", reply, model=active_model)
@@ -456,7 +695,7 @@ async def chat(request: Request):
     # Store to ChromaDB if available
     if _memory:
         try:
-            _memory.store(f"Q: {message}\nA: {reply[:300]}", metadata={"source": "cyberguard_chat"})
+            _memory.tag_response(query=message, response=reply, expert="cyberguard_chat")
         except Exception:
             pass
 
@@ -488,6 +727,14 @@ async def status():
         "uptime_s":       round(time.time() - _start, 1),
         "ai_ok":          KERRIGAN_AVAILABLE,
         "backend":        primary["kind"] if primary else "none",
+        "features": {
+            "honeypot_bind":  HONEYPOT_BIND,
+            "honeypot_extra": HONEYPOT_EXTRA,
+            "autoblock":      CYBERGUARD_AUTOBLOCK,
+            "pf_helper":      Path(_PF_HELPER).exists(),
+            "email_alerts":   bool(ALERT_EMAIL and os.environ.get("RESEND_API_KEY")),
+            "fuzzer":         CYBERGUARD_FUZZER,
+        },
     }
 
 
@@ -505,7 +752,9 @@ async def models():
 @app.post("/hunt")
 async def hunt(request: Request):
     body       = await request.json()
-    target_path = body.get("path", ".")
+    target_path = os.path.expanduser(str(body.get("path") or "~/Downloads"))
+    if not os.path.isdir(target_path):
+        return {"error": f"Not a folder: {target_path}", "findings": [], "risk_score": 0}
     try:
         from loop.hunter import ThreatHunter
         hunter   = ThreatHunter(target_path)
@@ -531,15 +780,8 @@ def _hardening_ask(prompt):
         raise RuntimeError(result.get("reply", "No model backend available"))
     return result["reply"], result["model"]
 
-def _from_app(request: Request) -> bool:
-    # A custom header forces a CORS preflight, which this server never approves,
-    # so web pages open in a browser can't trigger scans or fixes.
-    return request.headers.get("x-cyberguard-client") == "electron"
-
 @app.post("/hardening/scan")
 async def hardening_scan(request: Request):
-    if not _from_app(request):
-        return JSONResponse({"error": "forbidden"}, status_code=403)
     body = await request.json()
     return await hardening.scan(body.get("modules"), _hardening_ask if body.get("explain", True) else None)
 
@@ -549,8 +791,6 @@ async def hardening_history(limit: int = 20):
 
 @app.post("/hardening/fix")
 async def hardening_fix(request: Request):
-    if not _from_app(request):
-        return JSONResponse({"error": "forbidden"}, status_code=403)
     body = await request.json()
     return await hardening.apply_fix(int(body.get("scan_id", 0)), str(body.get("check", "")))
 
@@ -561,8 +801,14 @@ async def hardening_fix(request: Request):
 async def pentest_headers(url: str = "http://localhost"):
     import requests as req
     results = []
+    _u = urlparse(url)
+    if _u.scheme not in ("http", "https") or not _u.hostname:
+        raise HTTPException(400, "url must be http(s)")
+    _require_allowed_target(_u.hostname)
     try:
-        r = req.get(url, timeout=5, verify=False, allow_redirects=True)
+        # verify=False: this tool inspects headers on self-signed lab hosts.
+        # Redirects are not followed so a response can't bounce us off-allowlist.
+        r = req.get(url, timeout=5, verify=False, allow_redirects=False)
         headers = r.headers
         checks = [
             ("Strict-Transport-Security", "HSTS", "Forces HTTPS connections"),
@@ -589,7 +835,11 @@ async def pentest_headers(url: str = "http://localhost"):
 async def pentest_portscan(request: Request):
     body   = await request.json()
     target = body.get("target", "127.0.0.1")
-    ports  = body.get("ports", [21,22,23,25,53,80,443,3306,3307,5432,6379,8080,8443,27017])
+    _require_allowed_target(target)
+    ports  = body.get("ports") or [21,22,23,25,53,80,443,3306,3307,5432,6379,8080,8443,27017]
+    if (not isinstance(ports, list) or len(ports) > 100
+            or not all(isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 65535 for p in ports)):
+        raise HTTPException(400, "ports must be a list of up to 100 integers in 1-65535")
     open_ports = []
     async def check(port):
         try:
@@ -609,6 +859,9 @@ async def pentest_portscan(request: Request):
 @app.get("/pentest/ssl")
 async def pentest_ssl(host: str = "localhost", port: int = 443):
     import subprocess
+    _require_allowed_target(host)
+    if not 1 <= port <= 65535:
+        raise HTTPException(400, "invalid port")
     try:
         cmd = ["openssl", "s_client", "-connect", f"{host}:{port}", "-brief"]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=8,
@@ -766,6 +1019,7 @@ async def patcher_status():
         "total_crashes_found": int(total_crashes),
         "pqc_keys_exist": pqc_ok,
         "kerrigan_available": KERRIGAN_AVAILABLE,
+        **_fuzzer_snapshot(),
     }
 
 
@@ -773,7 +1027,7 @@ async def patcher_status():
 async def honeypot_counts():
     conn = _get_db()
     if not conn:
-        return {"ssh": 0, "web": 0, "database": 0, "total": 0, "recent": []}
+        return {"ssh": 0, "web": 0, "database": 0, "ftp": 0, "smtp": 0, "rdp": 0, "total": 0, "recent": []}
     try:
         cur = conn.cursor(dictionary=True)
         cur.execute("""
@@ -792,11 +1046,17 @@ async def honeypot_counts():
             "ssh":      rows.get("ssh", 0),
             "web":      rows.get("web", 0),
             "database": rows.get("database", 0),
+            "ftp":      rows.get("ftp", 0),
+            "smtp":     rows.get("smtp", 0),
+            "rdp":      rows.get("rdp", 0),
             "total":    sum(rows.values()),
             "recent":   recent,
+            "subnets_blocked": len(_blocked_subnets),
         }
     except Exception as e:
-        return {"ssh": 0, "web": 0, "database": 0, "total": 0, "recent": [], "error": str(e)}
+        print(f"[DB] honeypot counts error: {e}", flush=True)
+        return {"ssh": 0, "web": 0, "database": 0, "ftp": 0, "smtp": 0, "rdp": 0,
+                "total": 0, "recent": [], "error": "honeypot database unavailable"}
     finally:
         conn.close()
 
@@ -878,6 +1138,101 @@ async def db_sessions(limit: int = 10):
         return {"sessions": rows}
     except Exception as e:
         return {"sessions": [], "error": str(e)}
+
+
+# ── Firewall (pf) block list ──────────────────────────────────────────────────
+
+@app.get("/firewall/blocked")
+async def firewall_blocked():
+    ok, out = await asyncio.to_thread(_pf, "show")
+    ips = [l.strip() for l in out.splitlines() if l.strip()] if ok else []
+    return {"autoblock": CYBERGUARD_AUTOBLOCK, "pf_active": ok, "blocked_ips": ips,
+            "blocked_count": len(ips), "error": None if ok else out}
+
+@app.delete("/firewall/blocked/{ip}")
+async def firewall_unblock(ip: str):
+    try:
+        _ip_network(ip, strict=False)
+    except ValueError:
+        return JSONResponse({"error": "invalid address"}, status_code=400)
+    ok, out = await asyncio.to_thread(_pf, "delete", ip)
+    return {"unblocked": ip, "success": ok, "error": None if ok else out}
+
+
+# ── Background fuzzer (CYBERGUARD_FUZZER=1) ───────────────────────────────────
+_fuzzer_lock  = threading.Lock()
+_fuzzer_state = {"running": False, "phase": "off", "target": "", "crashes": 0,
+                 "iterations": 0, "started": None, "last_event": ""}
+_FUZZ_TARGETS = ["HTTP request parser", "DNS packet parser", "SSH protocol parser", "ZIP file parser",
+                 "JSON parser", "XML parser", "TLS/SSL handshake parser", "PDF file parser"]
+
+def _fuzzer_snapshot():
+    with _fuzzer_lock:
+        f = dict(_fuzzer_state)
+    return {"fuzzer_running": f["running"], "fuzzer_phase": f["phase"], "fuzzer_target": f["target"],
+            "fuzzer_iteration": f["iterations"], "fuzzer_crashes": f["crashes"],
+            "fuzzer_last_event": f["last_event"],
+            "fuzzer_uptime": int(time.time() - f["started"]) if f["started"] else 0}
+
+def _set_phase(phase, event="", target=""):
+    with _fuzzer_lock:
+        _fuzzer_state["phase"] = phase
+        if event:  _fuzzer_state["last_event"] = event
+        if target: _fuzzer_state["target"] = target
+
+def _fuzzer_loop():
+    try:
+        from loop.evolution import EvolutionaryLoop
+    except Exception as e:
+        _set_phase("off", f"import failed: {e}")
+        print(f"[Fuzzer] cannot import EvolutionaryLoop: {e}", flush=True)
+        return
+    with _fuzzer_lock:
+        _fuzzer_state.update(running=True, started=time.time())
+    n = 0
+    while True:
+        target = _FUZZ_TARGETS[n % len(_FUZZ_TARGETS)]
+        n += 1
+        try:
+            _set_phase("generating", f"generating harness for {target}", target)
+            loop = EvolutionaryLoop(n_fuzz=30, max_retries=2, seed=n)
+            orig_compile, orig_fuzz = loop.compiler.compile, loop.fuzzer.fuzz
+            def compile_with_phase(*a, **k):
+                _set_phase("compiling", "compiling harness"); return orig_compile(*a, **k)
+            def fuzz_with_phase(*a, **k):
+                _set_phase("fuzzing", f"fuzzing {target}"); return orig_fuzz(*a, **k)
+            loop.compiler.compile, loop.fuzzer.fuzz = compile_with_phase, fuzz_with_phase
+            session = loop.run(target, iterations=3)
+            conn = _get_db()
+            if conn:
+                try:
+                    cur = conn.cursor()
+                    for crash in session.all_crashes:
+                        cur.execute("INSERT INTO crashes (crash_type, `signal`, exploitability) VALUES (%s,%s,%s)",
+                                    (getattr(crash.crash_type, "value", str(crash.crash_type)),
+                                     str(getattr(crash, "signal", "")), crash.exploitability))
+                    cur.execute("INSERT INTO sessions (session_id, target, total_crashes, status) VALUES (%s,%s,%s,%s)",
+                                (f"auto_{int(time.time())}", target, len(session.all_crashes), "complete"))
+                    conn.commit()
+                except Exception as e:
+                    print(f"[Fuzzer] DB write error: {e}", flush=True)
+                finally:
+                    conn.close()
+            with _fuzzer_lock:
+                _fuzzer_state["crashes"] += len(session.all_crashes)
+                _fuzzer_state["iterations"] += len(session.iterations)
+            _set_phase("resting", f"{len(session.all_crashes)} crash(es) on {target}")
+            time.sleep(10)
+        except Exception as e:
+            _set_phase("error", f"error: {str(e)[:80]}")
+            print(f"[Fuzzer] loop error: {e}", flush=True)
+            time.sleep(30)
+
+def _start_fuzzer():
+    if not KERRIGAN_AVAILABLE:
+        print("[Fuzzer] kerrigan modules not available - not starting", flush=True)
+        return
+    threading.Thread(target=_fuzzer_loop, daemon=True, name="fuzzer-loop").start()
 
 
 # ── Detection pack API ──────────────────────────────────────────────────────
