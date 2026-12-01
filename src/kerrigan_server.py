@@ -433,6 +433,49 @@ except Exception as e:
     print(f"[detections] disabled: {e}")
 
 from collections import deque
+
+
+# ── Security-tools reference corpus (src/data/ai_security_tools_corpus.jsonl) ──
+# A curated list of open-source AI security tools. When a chat message is about one
+# of their areas, the best matches are added to Kerrigan's context.
+def _load_tools_corpus():
+    path = Path(__file__).parent / "data" / "ai_security_tools_corpus.jsonl"
+    out = []
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            words = {w for t in d.get("tags", []) for w in re.split(r"[^a-z0-9]+", str(t).lower()) if len(w) > 2}
+            words |= {w for w in re.split(r"[^a-z0-9]+", str(d.get("category", "")).lower()) if len(w) > 2}
+            out.append((d, str(d.get("name", "")).lower(), words))
+    except OSError as e:
+        print(f"[Server] tools corpus unavailable: {e}")
+    return out
+
+_TOOLS = _load_tools_corpus()
+
+
+def _tools_context(message: str, limit: int = 3) -> str:
+    msg = message.lower()
+    words = set(re.split(r"[^a-z0-9]+", msg))
+    scored = []
+    for d, name, tags in _TOOLS:
+        score = (5 if name and len(name) > 3 and name in msg else 0) + len(words & tags)
+        if score >= 2:
+            scored.append((score, d))
+    scored.sort(key=lambda x: -x[0])
+    return "\n".join(
+        f"- {d.get('name')} ({d.get('repo')}, licence: {d.get('license')}): {d.get('description')} "
+        f"Use: {d.get('use_case', '')} Fit: {d.get('kerrigan_relevance', '')}"
+        for _, d in scored[:limit]
+    )
+
+
 _det_matches: deque = deque(maxlen=200)  # most-recent live matches, newest last
 
 
@@ -649,6 +692,9 @@ async def chat(request: Request):
         "ARTEX ships its own Sigma + Suricata rules at detections/sigma/ and detections/suricata/.\n"
         "=== END ARTEX KNOWLEDGE ==="
     )
+    tools_ctx = _tools_context(message)
+    if tools_ctx:
+        system += "\n\n=== RELEVANT OPEN-SOURCE SECURITY TOOLS ===\n" + tools_ctx + "\n=== END TOOLS ==="
     if system_ctx:
         system += "\n\n=== LIVE SYSTEM STATE ===\n" + system_ctx + "\n=== END SYSTEM STATE ==="
     if mem_context:

@@ -247,10 +247,13 @@ Everything that changes your firewall, sends data out, or burns CPU is opt-in. S
 | `CYBERGUARD_AUTOBLOCK=1` | Blocks honeypot attackers in macOS `pf`, plus a `/24` after 3 distinct attackers (`CYBERGUARD_SUBNET_THRESHOLD`, 0 to disable). Needs `sudo bash setup_pf.sh` once. Loopback, private, link-local and CGNAT addresses are never blocked; add more with `CYBERGUARD_NEVER_BLOCK`. |
 | `ALERT_EMAIL` + `RESEND_API_KEY` | Email (via Resend) on the first hit from each new attacker IP. |
 | `CYBERGUARD_FUZZER=1` | Kerrigan's EvolutionaryLoop fuzzer in the background (compiles and runs generated harnesses non-stop). |
+| `NETALERTX_TOKEN` | LAN device watch: polls a local [NetAlertX](https://github.com/netalertx/NetAlertX) (`NETALERTX_HOST`, default `http://127.0.0.1:20212`) and raises a threat when an unknown device joins or a device drops off. The first poll is the baseline. List expected devices in `NETALERTX_TRUSTED`. The host must be loopback or a private IPv4 address. |
 
 `setup_pf.sh` installs a root-owned helper (`/usr/local/libexec/cyberguard-pf`) that only accepts `add`/`delete` of a public IPv4 address or range (/16 or narrower) and `show`, a sudoers rule for that helper only, and a pf table appended after Apple's anchors (with a backup and a `pfctl -n` check). `sudo bash setup_pf.sh uninstall` removes it.
 
-The IP blocklist (bitwire-it/ipblocklist, refreshed every 2 h, cached for offline use) is licensed CC BY-NC-SA 4.0 — non-commercial use only.
+The IP blocklist (bitwire-it/ipblocklist, refreshed every 2 h, cached for offline use) is licensed CC BY-NC-SA 4.0 — non-commercial use only. It also merges two daily feeds: Emerging Threats compromised IPs (keyless) and, when an AbuseIPDB key is saved in Settings, the AbuseIPDB blacklist (free keys: top 10,000 IPs). Check both feeds' terms before shipping CyberGuard commercially.
+
+Kerrigan's chat also draws on `src/data/ai_security_tools_corpus.jsonl`, a curated list of 54 open-source AI security tools (fuzzers, scanners, red-team and SOC tools). When a question touches one of their areas, the closest matches are added to its context.
 
 ---
 

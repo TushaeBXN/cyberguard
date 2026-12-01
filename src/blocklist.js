@@ -80,15 +80,17 @@ function parseList(text) {
 
 // ── Download & cache ──────────────────────────────────────────────────────────
 
-function download(url, timeoutMs = 30000, redirects = 0) {
+function download(url, timeoutMs = 30000, redirects = 0, headers = {}) {
   return new Promise((resolve, reject) => {
-    const req = https.get(url, { headers: { 'User-Agent': 'CyberGuard/1.0' } }, res => {
+    const req = https.get(url, { headers: { 'User-Agent': 'CyberGuard/1.0', ...headers } }, res => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
         if (redirects >= MAX_REDIRECTS) return reject(new Error('too many redirects'));
         const next = new URL(res.headers.location, url);
         if (next.protocol !== 'https:') return reject(new Error('refusing non-https redirect'));
-        return download(next.toString(), timeoutMs, redirects + 1).then(resolve, reject);
+        // Only follow redirects on the same host, so an API key header is never sent elsewhere.
+        if (next.host !== new URL(url).host) return reject(new Error('refusing cross-host redirect'));
+        return download(next.toString(), timeoutMs, redirects + 1, headers).then(resolve, reject);
       }
       if (res.statusCode !== 200) { res.resume(); return reject(new Error(`HTTP ${res.statusCode}`)); }
       let data = '';
@@ -152,9 +154,23 @@ function init(dir) {
 
 // ── Lookup ────────────────────────────────────────────────────────────────────
 
-function inList(name, ip, ipInt) {
-  const { exact, cidrs } = db[name];
-  if (exact.has(ip)) return true;
+// Extra feeds (AbuseIPDB, Emerging Threats …) merged in by threat-intel/feed-ingester.js.
+// Kept apart from `db` so the 2-hourly bitwire refresh never wipes them.
+const supplemental = {};   // feed → { list, exact, cidrs, updated }
+
+/**
+ * Add or replace an extra feed's entries for one list.
+ * @returns {number} entries loaded (0 means the text held no usable IPs and was ignored)
+ */
+function inject(feed, listName, text, updated = Date.now()) {
+  if (!db[listName]) throw new Error(`unknown list ${listName}`);
+  const parsed = parseList(String(text || ''));
+  const n = parsed.exact.size + parsed.cidrs.length;
+  if (n > 0) supplemental[feed] = { list: listName, ...parsed, updated };
+  return n;
+}
+
+function inRanges(cidrs, ipInt) {
   let lo = 0, hi = cidrs.length - 1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
@@ -164,6 +180,13 @@ function inList(name, ip, ipInt) {
     else return true;
   }
   return false;
+}
+
+function inList(name, ip, ipInt) {
+  const { exact, cidrs } = db[name];
+  if (exact.has(ip) || inRanges(cidrs, ipInt)) return true;
+  return Object.values(supplemental).some(s =>
+    s.list === name && (s.exact.has(ip) || inRanges(s.cidrs, ipInt)));
 }
 
 /**
@@ -180,9 +203,13 @@ function check(ip) {
 }
 
 function stats() {
-  return Object.fromEntries(Object.entries(db).map(([k, v]) => [
+  const out = Object.fromEntries(Object.entries(db).map(([k, v]) => [
     k, { ips: v.exact.size, ranges: v.cidrs.length, updated: v.updated },
   ]));
+  out.feeds = Object.fromEntries(Object.entries(supplemental).map(([k, v]) => [
+    k, { list: v.list, ips: v.exact.size, ranges: v.cidrs.length, updated: v.updated },
+  ]));
+  return out;
 }
 
-module.exports = { init, refresh, check, stats, _parseList: parseList };
+module.exports = { init, refresh, check, stats, inject, fetchText: download, _parseList: parseList };

@@ -187,7 +187,11 @@ const scoreBar   = s => s >= 80 ? 'bg-green-500' : s >= 60 ? 'bg-yellow-500' : '
 function DashboardView({ stats, threats, secChecks, kStatus, lastScan, go }) {
   const [open, setOpen] = useState(null);
   const [bl, setBl]     = useState(null);
-  useEffect(() => { cg.blocklistStats && cg.blocklistStats().then(setBl).catch(()=>{}); }, []);
+  const [lan, setLan]   = useState(null);
+  useEffect(() => {
+    cg.blocklistStats && cg.blocklistStats().then(setBl).catch(()=>{});
+    cg.netalertxStatus && cg.netalertxStatus().then(setLan).catch(()=>{});
+  }, []);
 
   const { score, basis } = securityScore(lastScan, secChecks);
   const cpu = stats ? Math.round(stats.cpu) : null;
@@ -197,13 +201,16 @@ function DashboardView({ stats, threats, secChecks, kStatus, lastScan, go }) {
   const urgent = threats.filter(t => ['critical','high'].includes(String(t.severity).toLowerCase())).length;
   const failing = (secChecks||[]).filter(c => c.status !== 'pass');
   const f = (kStatus && kStatus.features) || {};
-  const blEntries = bl ? (bl.inbound.ips + bl.inbound.ranges + bl.outbound.ips + bl.outbound.ranges) : 0;
+  const blFeeds   = bl && bl.feeds ? Object.values(bl.feeds) : [];
+  const blEntries = bl ? (bl.inbound.ips + bl.inbound.ranges + bl.outbound.ips + bl.outbound.ranges
+                          + blFeeds.reduce((n, x) => n + x.ips + x.ranges, 0)) : 0;
 
   const health = [
     ['Kerrigan server', kStatus?.online, kStatus?.online ? `up ${Math.round((kStatus.uptime_s||0)/60)} min` : 'not running — check KERRIGAN_PATH'],
     ['AI backend', kStatus?.backend && kStatus.backend !== 'none', kStatus?.backend && kStatus.backend !== 'none' ? kStatus.backend : 'none (start Magnitude or Ollama)'],
     ['Honeypots', kStatus?.online, f.honeypot_bind ? `listening on ${f.honeypot_bind}${f.honeypot_extra ? ' · +FTP/SMTP/RDP' : ''}` : '—'],
-    ['IP blocklist', blEntries > 0, blEntries > 0 ? `${blEntries.toLocaleString()} entries · ${ago(Math.max(bl.inbound.updated, bl.outbound.updated))}` : 'downloading…'],
+    ['IP blocklist', blEntries > 0, blEntries > 0 ? `${blEntries.toLocaleString()} entries · ${1 + blFeeds.length} sources · ${ago(Math.max(bl.inbound.updated, bl.outbound.updated))}` : 'downloading…'],
+    ['LAN watch', !!(lan && lan.enabled && !lan.error), !lan || !lan.enabled ? 'off (set NETALERTX_TOKEN)' : lan.error ? `NetAlertX unreachable: ${lan.error}` : `${lan.devices.length} devices via NetAlertX`],
     ['Auto-block', !!f.autoblock, f.autoblock ? (f.pf_helper ? 'on' : 'on, but setup_pf.sh not run') : 'off'],
   ];
 
